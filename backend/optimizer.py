@@ -1,0 +1,2213 @@
+"""Board placement optimizer, meta build matcher, and shop offer advisor."""
+
+from __future__ import annotations
+
+import heapq
+import itertools
+import random
+import re
+from collections import Counter
+from dataclasses import dataclass
+from typing import Any
+
+from .config import MAX_BOARD_SLOTS
+from .gamedata import (
+    CardItem,
+    GameData,
+    PositionalRule,
+    SLOT_EFFECT_LABELS,
+    SimpleCard,
+    SkillCard,
+    normalize_enchantment,
+)
+from .log_watcher import OwnedItem
+
+TIER_BONUS = {
+    "Bronze": 2.0,
+    "Silver": 6.0,
+    "Gold": 11.0,
+    "Diamond": 17.0,
+    "Legendary": 22.0,
+}
+
+NEXT_TIER_MAP = {
+    "Bronze": "Silver",
+    "Silver": "Gold",
+    "Gold": "Diamond",
+}
+
+TIER_ORDER = ("Bronze", "Silver", "Gold", "Diamond", "Legendary")
+
+_UPGRADE_TAG_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("weapon", "Weapon"),
+    ("burn", "Burn"),
+    ("poison", "Poison"),
+    ("shield", "Shield"),
+    ("heal", "Heal"),
+    ("regen", "Regen"),
+    ("ammo", "Ammo"),
+    ("flying", "Flying"),
+    ("food", "Food"),
+    ("friend", "Friend"),
+    ("instrument", "Instrument"),
+    ("property", "Property"),
+    ("relic", "Relic"),
+    ("tech", "Tech"),
+    ("tool", "Tool"),
+    ("aquatic", "Aquatic"),
+    ("potion", "Potion"),
+    ("dragon", "Dragon"),
+    ("core", "Core"),
+    ("loot", "Loot"),
+    ("apparel", "Apparel"),
+    ("toy", "Toy"),
+)
+
+PRODUCER_PAIRS = [
+    ("Burn", "Burn"),
+    ("Poison", "Poison"),
+    ("Haste", "Haste"),
+    ("Crit", "Crit"),
+    ("Slow", "Slow"),
+    ("Freeze", "Freeze"),
+    ("Shield", "Shield"),
+    ("Heal", "Heal"),
+    ("Regen", "Regen"),
+    ("Flying", "Flying"),
+    ("Rage", "Rage"),
+    ("Ammo", "Ammo"),
+]
+
+MODE_NL = {
+    "Neighbor": "naast",
+    "LeftCard": "rechts van",
+    "RightCard": "links van",
+    "AllLeftCards": "rechts van",
+    "AllRightCards": "links van",
+    "LeftMostCard": "uiterst links",
+    "RightMostCard": "uiterst rechts",
+}
+
+
+def card_matches_condition(
+    card: CardItem, cond: dict[str, Any] | None, tier: str | None = None
+) -> bool:
+    if not cond:
+        return True
+    ctype = cond.get("$type", "")
+
+    if ctype == "TCardConditionalAnd":
+        subs = cond.get("Conditions") or []
+        return all(card_matches_condition(card, s, tier) for s in subs)
+
+    if ctype == "TCardConditionalOr":
+        subs = cond.get("Conditions") or []
+        return any(card_matches_condition(card, s, tier) for s in subs) if subs else True
+
+    if ctype == "TCardConditionalNot":
+        return not card_matches_condition(card, cond.get("Condition"), tier)
+
+    if ctype == "TCardConditionalTag":
+        req_tags = set(cond.get("Tags") or [])
+        op = cond.get("Operator", "Any")
+        card_tags = set(card.tags)
+        if op == "All":
+            res = req_tags.issubset(card_tags)
+        elif op == "None":
+            res = not bool(req_tags & card_tags)
+        else:
+            res = bool(req_tags & card_tags)
+        return (not res) if cond.get("IsNot") else res
+
+    if ctype == "TCardConditionalHiddenTag":
+        req = set(cond.get("Tags") or [])
+        op = cond.get("Operator", "Any")
+        ht = set(card.hidden_tags)
+        if op == "All":
+            res = req.issubset(ht)
+        elif op == "None":
+            res = not bool(req & ht)
+        else:
+            res = bool(req & ht)
+        return (not res) if cond.get("IsNot") else res
+
+    if ctype == "TCardConditionalSize":
+        sizes = set(cond.get("Sizes") or [])
+        res = card.size in sizes
+        return (not res) if cond.get("IsNot") else res
+
+    if ctype == "TCardConditionalCanCrit":
+        has_crit = (
+            card.cooldown_ms > 0
+            or "Damage" in card.produces
+            or "Burn" in card.produces
+            or "Poison" in card.produces
+            or "Shield" in card.produces
+            or "Heal" in card.produces
+            or "Crit" in card.hidden_tags
+        )
+        return (not has_crit) if cond.get("IsNot") else has_crit
+
+    if ctype == "TCardConditionalAttribute":
+        attr = cond.get("Attribute", "")
+        op = cond.get("ComparisonOperator", "GreaterThan")
+        val = cond.get("ComparisonValue")
+        if isinstance(val, dict):
+            val = val.get("Value", 0)
+        val = float(val or 0)
+        attrs = card.tier_attributes.get(tier or card.starting_tier, {})
+        if attr == "CooldownMax":
+            cur = float(attrs.get("CooldownMax", card.cooldown_ms))
+        elif attr in attrs:
+            cur = float(attrs[attr] or 0)
+        elif attr in card.hidden_tags or attr in card.produces:
+            cur = 1.0
+        else:
+            cur = 0.0
+        if op == "GreaterThan":
+            res = cur > val
+        elif op == "GreaterThanOrEqual":
+            res = cur >= val
+        elif op == "LessThan":
+            res = cur < val
+        elif op == "LessThanOrEqual":
+            res = cur <= val
+        elif op == "NotEqual":
+            res = cur != val
+        else:
+            res = cur == val
+        return (not res) if cond.get("IsNot") else res
+
+    return True
+
+
+def _build_meta_counts(builds: list[dict[str, Any]] | None) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if not builds:
+        return counts
+    for b in builds:
+        for tid in b.get("item_ids") or []:
+            counts[tid] = counts.get(tid, 0) + 1
+    return counts
+
+
+def compute_item_combat_power(
+    owned: OwnedItem,
+    card: CardItem,
+    meta_counts: dict[str, int] | None = None,
+) -> float:
+    if not card.is_combat_item:
+        return -30.0
+
+    attrs = (
+        card.tier_attributes.get(owned.tier)
+        or card.tier_attributes.get(card.starting_tier)
+        or {}
+    )
+    sec = max(1.5, float(attrs.get("CooldownMax") or card.cooldown_ms or 5000) / 1000.0)
+    multicast = max(1, int(attrs.get("Multicast") or 1))
+
+    dmg = float(attrs.get("DamageAmount") or 0)
+    burn = float(attrs.get("BurnApplyAmount") or 0) * 3.2
+    poison = float(attrs.get("PoisonApplyAmount") or 0) * 3.8
+    shield = float(attrs.get("ShieldApplyAmount") or 0) * 0.9
+    heal = float(attrs.get("HealAmount") or 0) * 0.8 + float(
+        attrs.get("RegenApplyAmount") or 0
+    ) * 2.5
+
+    dps_val = ((dmg + burn + poison + shield + heal) * multicast) / sec
+    score = min(26.0, dps_val * 0.65)
+    score += TIER_BONUS.get(owned.tier, 2.0)
+
+    if card.has_scaling:
+        score += 8.0
+    if card.has_self_charge_trigger:
+        score += 9.0
+    if "Slow" in card.produces or "Freeze" in card.produces:
+        score += 5.0
+    if meta_counts:
+        score += min(8.0, meta_counts.get(card.id, 0) * 1.5)
+
+    ench = owned.enchantment or card.active_enchantment
+    if ench:
+        ench_pts = {
+            "Shiny": 11.0 if card.cooldown_ms > 0 else 3.0,
+            "Obsidian": 10.0,
+            "Icy": 10.0,
+            "Turbo": 8.5,
+            "Heavy": 7.5,
+            "Deadly": 7.5,
+            "Fiery": 6.5,
+            "Toxic": 6.5,
+            "Shielded": 6.5,
+            "Restorative": 6.5,
+            "Mossy": 6.5,
+            "Golden": 4.5,
+        }.get(
+            ench,
+            (8.0 if (card.has_scaling or card.slots >= 2 or card.has_self_charge_trigger) else 4.0)
+            if ench == "Radiant"
+            else 5.0,
+        )
+        score += ench_pts
+    return score
+
+
+def _has_neighbor_self_charge(card: CardItem) -> bool:
+    if not card.has_self_charge_trigger:
+        return False
+    return any(
+        r.is_combat and r.role == "trigger" and r.target_mode == "Neighbor"
+        for r in card.positional_rules
+    )
+
+
+def _rule_weight(
+    rule: PositionalRule,
+    target_owned: OwnedItem,
+    target_card: CardItem,
+) -> float:
+    if not rule.is_combat:
+        return 0.0
+
+    if rule.role == "trigger":
+        if target_card.cooldown_ms <= 0:
+            return 0.0
+        speed = min(2.2, 5000.0 / max(1500, target_card.cooldown_ms))
+        mult = 1.0
+        if target_card.has_self_charge_trigger:
+            mult *= 1.6
+        t_attrs = target_card.tier_attributes.get(target_owned.tier) or {}
+        if int(t_attrs.get("Multicast") or 1) > 1 or target_owned.enchantment == "Shiny":
+            mult *= 1.25
+        return 10.0 * speed * mult * rule.polarity
+
+    at = rule.action_type
+    if at in ("TActionCardCharge", "TActionCardHaste", "TActionCardReload", "TActionCardFlyingStart"):
+        if target_card.cooldown_ms <= 0:
+            return 0.0
+        base = {"TActionCardCharge": 14.0, "TActionCardHaste": 12.0, "TActionCardReload": 10.0, "TActionCardFlyingStart": 8.0}[at]
+        if target_card.has_self_charge_trigger or target_card.has_scaling:
+            base *= 1.45
+        return base * rule.polarity
+
+    if at in ("TAuraActionCardModifyAttribute", "TActionCardModifyAttribute"):
+        if rule.attribute in ("CooldownMax", "Multicast"):
+            if target_card.cooldown_ms <= 0:
+                return 0.0
+            base = 13.0
+            if target_card.has_self_charge_trigger or target_card.has_scaling:
+                base *= 1.45
+            return base * rule.polarity
+        return 9.0 * rule.polarity
+
+    return 7.0 * rule.polarity
+
+
+def _card_matches_note(card: CardItem, note_key: str) -> bool:
+    if note_key == "Note_A":
+        return "Weapon" in card.tags
+    if note_key == "Note_B":
+        return "Burn" in card.hidden_tags or "Burn" in card.produces
+    if note_key == "Note_C":
+        return "Slow" in card.hidden_tags or "Slow" in card.produces
+    if note_key == "Note_D":
+        return (
+            "Shield" in card.hidden_tags
+            or "ShieldReference" in card.hidden_tags
+            or "Shield" in card.produces
+        )
+    if note_key == "Note_E":
+        return bool({"Heal", "Regen"} & (set(card.hidden_tags) | set(card.produces)))
+    if note_key == "Note_F":
+        return "Haste" in card.hidden_tags or "Haste" in card.produces
+    if note_key == "Note_G":
+        return (
+            "Tempo" in card.tags
+            or "Tempo" in card.hidden_tags
+            or "TempoReference" in card.hidden_tags
+        )
+    return False
+
+
+def _targets_for_rule(
+    idx: int,
+    n: int,
+    rule: PositionalRule,
+    slot_starts: list[int] | None = None,
+    order: list[tuple[OwnedItem, CardItem]] | None = None,
+) -> list[int]:
+    mode = rule.target_mode
+    left_adj = idx - 1 >= 0
+    right_adj = idx + 1 < n
+    if slot_starts is not None and order is not None:
+        if left_adj:
+            left_adj = slot_starts[idx - 1] + order[idx - 1][1].slots == slot_starts[idx]
+        if right_adj:
+            right_adj = slot_starts[idx] + order[idx][1].slots == slot_starts[idx + 1]
+
+    out: list[int] = []
+    if mode == "Neighbor":
+        if left_adj:
+            out.append(idx - 1)
+        if right_adj:
+            out.append(idx + 1)
+        if rule.include_origin:
+            out.append(idx)
+    elif mode == "LeftCard":
+        if left_adj:
+            out.append(idx - 1)
+    elif mode == "RightCard":
+        if right_adj:
+            out.append(idx + 1)
+    elif mode == "AllLeftCards":
+        out.extend(range(0, idx))
+        if rule.include_origin:
+            out.append(idx)
+    elif mode == "AllRightCards":
+        if rule.include_origin:
+            out.append(idx)
+        out.extend(range(idx + 1, n))
+    elif mode == "LeftMostCard":
+        if n > 0:
+            out.append(0)
+    elif mode == "RightMostCard":
+        if n > 0:
+            out.append(n - 1)
+    return out
+
+
+def _describe_rule_effect(rule: PositionalRule) -> str:
+    if rule.role == "trigger":
+        return "triggert op buur/positie"
+    at = rule.action_type
+    if at == "TActionCardCharge":
+        return "Charge"
+    if at == "TActionCardHaste":
+        return "Haste"
+    if at == "TActionCardReload":
+        return "Reload"
+    if at == "TActionCardFlyingStart":
+        return "Flying"
+    if rule.attribute == "CooldownMax":
+        return "Cooldown-reductie" if rule.polarity > 0 else "Cooldown-verhoging"
+    if rule.attribute:
+        return f"{rule.attribute} {'buff' if rule.polarity > 0 else 'debuff'}"
+    return "synergie"
+
+
+def _skill_target_index(
+    order: list[tuple[OwnedItem, CardItem]],
+    rule: PositionalRule,
+) -> int | None:
+    indices = range(len(order)) if rule.target_mode == "LeftMostCard" else range(len(order) - 1, -1, -1)
+    needs_active = rule.role == "trigger" or rule.attribute in (
+        "CooldownMax",
+        "PercentCooldownReduction",
+        "FlatCooldownReduction",
+        "PercentFreezeReduction",
+        "CritChance",
+        "DamageAmount",
+        "BurnApplyAmount",
+        "PoisonApplyAmount",
+        "ShieldApplyAmount",
+    )
+    for idx in indices:
+        owned, card = order[idx]
+        if needs_active and card.cooldown_ms <= 0:
+            continue
+        if card_matches_condition(card, rule.condition, owned.tier):
+            return idx
+    return None
+
+
+def score_board_order(
+    order: list[tuple[OwnedItem, CardItem]],
+    meta_counts: dict[str, int] | None = None,
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+    slot_starts: list[int] | None = None,
+) -> tuple[float, float, float, float]:
+    n = len(order)
+    if n == 0:
+        return (0.0, 0.0, 0.0, 0.0)
+
+    if slot_starts is not None and len(slot_starts) == n:
+        starts = list(slot_starts)
+    else:
+        starts = []
+        cur_s = 0
+        for _, c in order:
+            starts.append(cur_s)
+            cur_s += max(1, c.slots)
+
+    pos_score = 0.0
+    for i, (_owned_i, card_i) in enumerate(order):
+        for rule in card_i.positional_rules:
+            if not rule.is_combat:
+                continue
+            for j in _targets_for_rule(i, n, rule, slot_starts=starts, order=order):
+                owned_j, card_j = order[j]
+                if j == i and not rule.include_origin:
+                    continue
+                if card_matches_condition(card_j, rule.condition, owned_j.tier):
+                    pos_score += _rule_weight(rule, owned_j, card_j)
+
+    # Explicit Mutual Charge Loop bonus for adjacent Neighbor charge engines (e.g. Marbles <-> Yo-Yo)
+    for i in range(n - 1):
+        c1 = order[i][1]
+        c2 = order[i + 1][1]
+        if (
+            starts[i] + c1.slots == starts[i + 1]
+            and _has_neighbor_self_charge(c1)
+            and _has_neighbor_self_charge(c2)
+        ):
+            pos_score += 28.0
+
+    # Board socket effects (Jules Stoves/Coolers, Music Notes A-G)
+    if slot_effects:
+        board_refs_heated = any(
+            "Heated" in c.references or "HeatedReference" in c.hidden_tags
+            for _, c in order
+        )
+        board_refs_chilled = any(
+            "Chilled" in c.references or "ChilledReference" in c.hidden_tags
+            for _, c in order
+        )
+        for i, (owned_i, card_i) in enumerate(order):
+            s0 = starts[i]
+            occ = {
+                slot_effects[s]
+                for s in range(s0, s0 + max(1, card_i.slots))
+                if slot_effects.get(s)
+            }
+            if not occ:
+                continue
+            if "Heated" in occ:
+                if card_i.wants_heated:
+                    pos_score += 24.0
+                elif board_refs_heated and card_i.is_combat_item and card_i.cooldown_ms > 0:
+                    pos_score += 9.0
+                elif card_i.wants_chilled and not card_i.wants_heated:
+                    pos_score -= 2.0
+            if "Chilled" in occ:
+                if card_i.wants_chilled:
+                    pos_score += 24.0
+                elif board_refs_chilled and card_i.is_combat_item and card_i.cooldown_ms > 0:
+                    pos_score += 9.0
+                elif card_i.wants_heated and not card_i.wants_chilled:
+                    pos_score -= 2.0
+            for eff in occ:
+                if eff.startswith("Note_") and card_i.cooldown_ms > 0 and _card_matches_note(card_i, eff):
+                    pos_score += 18.0 + min(
+                        8.0, compute_item_combat_power(owned_i, card_i, meta_counts) * 0.12
+                    )
+
+    # Active Skill positional & section rules
+    syn_score = 0.0
+    if skills:
+        for sk in skills:
+            for rule in sk.positional_rules:
+                if not rule.is_combat or rule.target_mode not in ("LeftMostCard", "RightMostCard"):
+                    continue
+                idx = _skill_target_index(order, rule)
+                if idx is None:
+                    continue
+                _owned_t, card_t = order[idx]
+                ench_q = (
+                    0.35
+                    if _owned_t.enchantment in ("Shiny", "Obsidian", "Deadly", "Radiant")
+                    else (0.20 if _owned_t.enchantment else 0.0)
+                )
+                q = (
+                    1.0
+                    + (0.45 if card_t.has_self_charge_trigger else 0.0)
+                    + (0.35 if card_t.has_scaling else 0.0)
+                    + ench_q
+                    + min(0.5, 2500.0 / max(1500, card_t.cooldown_ms or 5000))
+                )
+                pos_score += (14.0 * q) * rule.polarity
+                edge_bonus = 5.0 if rule.condition is None else 1.5
+                if (rule.target_mode == "LeftMostCard" and idx == 0) or (
+                    rule.target_mode == "RightMostCard" and idx == n - 1
+                ):
+                    pos_score += edge_bonus * rule.polarity
+
+            for srule in sk.section_rules:
+                if not srule.is_combat:
+                    continue
+                matched_cnt = sum(
+                    1
+                    for o, c in order
+                    if card_matches_condition(c, srule.condition, o.tier)
+                )
+                if matched_cnt > 0:
+                    extra = (
+                        1.5
+                        if srule.attribute
+                        in (
+                            "CooldownMax",
+                            "PercentCooldownReduction",
+                            "FlatCooldownReduction",
+                            "DamageAmount",
+                            "BurnApplyAmount",
+                            "PoisonApplyAmount",
+                            "Lifesteal",
+                            "CritChance",
+                        )
+                        else 0.0
+                    )
+                    syn_score += min(36.0, matched_cnt * (7.5 + extra)) * srule.polarity
+
+    # Non-positional board-wide tag & producer<->reference synergy + real combat power
+    tag_counts: dict[str, int] = {}
+    all_produces: set[str] = set()
+    all_references: set[str] = set()
+    power_score = 0.0
+
+    for owned, card in order:
+        power_score += compute_item_combat_power(owned, card, meta_counts)
+        for t in card.tags:
+            if t != "Loot":
+                tag_counts[t] = tag_counts.get(t, 0) + 1
+        all_produces.update(card.produces)
+        all_references.update(card.references)
+
+    for t, cnt in tag_counts.items():
+        if cnt >= 2:
+            syn_score += (cnt - 1) * 3.2
+        if t in all_references:
+            syn_score += cnt * 2.5
+
+    for prod, ref in PRODUCER_PAIRS:
+        if prod in all_produces and ref in all_references:
+            syn_score += 5.5
+
+    total = pos_score + syn_score + power_score
+    return (total, pos_score, syn_score, power_score)
+
+
+def _best_starts_for_order(
+    order: list[tuple[OwnedItem, CardItem]],
+    max_slots: int,
+    meta_counts: dict[str, int] | None = None,
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+) -> tuple[list[int], tuple[float, float, float, float]]:
+    n = len(order)
+    if n == 0:
+        return [], (0.0, 0.0, 0.0, 0.0)
+
+    base_starts: list[int] = []
+    cur = 0
+    for _, c in order:
+        base_starts.append(cur)
+        cur += max(1, c.slots)
+
+    active_slots = {
+        s for s, eff in (slot_effects or {}).items() if eff and 0 <= s < max_slots
+    }
+    total_slots = cur
+    free = max_slots - total_slots
+    if not active_slots or free <= 0:
+        return base_starts, score_board_order(
+            order,
+            meta_counts,
+            skills=skills,
+            slot_effects=slot_effects,
+            slot_starts=base_starts,
+        )
+
+    suffix_slots = [0] * (n + 1)
+    for i in range(n - 1, -1, -1):
+        suffix_slots[i] = suffix_slots[i + 1] + max(1, order[i][1].slots)
+
+    seen_starts: set[tuple[int, ...]] = set()
+    candidates: list[list[int]] = []
+
+    def _add_cand(st: list[int]) -> None:
+        if len(candidates) >= 120:
+            return
+        key = tuple(st)
+        if key not in seen_starts:
+            seen_starts.add(key)
+            candidates.append(st)
+
+    for offset in range(0, free + 1):
+        _add_cand([s + offset for s in base_starts])
+
+    def _bt(idx: int, min_s: int, cur_st: list[int]) -> None:
+        if len(candidates) >= 120:
+            return
+        if idx == n:
+            _add_cand(list(cur_st))
+            return
+        sl_i = max(1, order[idx][1].slots)
+        max_s = max_slots - suffix_slots[idx]
+        if min_s > max_s:
+            return
+        opts = [min_s]
+        for s in range(min_s + 1, max_s + 1):
+            if any(slot in active_slots for slot in range(s, s + sl_i)):
+                opts.append(s)
+        for s in opts[:5]:
+            cur_st.append(s)
+            _bt(idx + 1, s + sl_i, cur_st)
+            cur_st.pop()
+
+    _bt(0, 0, [])
+
+    best_starts = base_starts
+    best_sc = score_board_order(
+        order,
+        meta_counts,
+        skills=skills,
+        slot_effects=slot_effects,
+        slot_starts=best_starts,
+    )
+    best_key = (best_sc[0], 0, 0)
+    for cand in candidates:
+        sc = score_board_order(
+            order,
+            meta_counts,
+            skills=skills,
+            slot_effects=slot_effects,
+            slot_starts=cand,
+        )
+        gaps = (cand[-1] + max(1, order[-1][1].slots) - cand[0]) - total_slots
+        key = (round(sc[0], 5), -gaps, -cand[0])
+        if key > best_key:
+            best_key = key
+            best_sc = sc
+            best_starts = cand
+    return best_starts, best_sc
+
+
+def _explain_order(
+    order: list[tuple[OwnedItem, CardItem]],
+    non_combat_stash: list[tuple[OwnedItem, CardItem]],
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+    slot_starts: list[int] | None = None,
+) -> list[str]:
+    n = len(order)
+    notes: list[str] = []
+    seen: set[str] = set()
+
+    def _disp(o: OwnedItem) -> str:
+        return f"{o.enchantment} {o.title}" if o.enchantment else o.title
+
+    # Highlight mutual charge loops first
+    for i in range(n - 1):
+        o1, c1 = order[i]
+        o2, c2 = order[i + 1]
+        if _has_neighbor_self_charge(c1) and _has_neighbor_self_charge(c2):
+            msg = f"🔥 Charge-loop: plaats {_disp(o1)} en {_disp(o2)} direct naast elkaar zodat ze elkaar continu chargen"
+            if msg not in seen:
+                seen.add(msg)
+                notes.append(msg)
+
+    # Highlight active skill effects on board
+    if skills:
+        for sk in skills:
+            for rule in sk.positional_rules:
+                if not rule.is_combat or rule.polarity < 0:
+                    continue
+                if rule.target_mode not in ("LeftMostCard", "RightMostCard"):
+                    continue
+                idx = _skill_target_index(order, rule)
+                if idx is None:
+                    continue
+                side = "links" if rule.target_mode == "LeftMostCard" else "rechts"
+                effect = _describe_rule_effect(rule)
+                msg = f"✨ Skill {sk.title}: zet {_disp(order[idx][0])} uiterst {side} ({effect})"
+                if msg not in seen:
+                    seen.add(msg)
+                    notes.append(msg)
+            for srule in sk.section_rules:
+                if not srule.is_combat or srule.polarity < 0:
+                    continue
+                cnt = sum(
+                    1
+                    for o, c in order
+                    if card_matches_condition(c, srule.condition, o.tier)
+                )
+                if cnt > 0:
+                    msg = f"✨ Skill {sk.title}: versterkt {cnt} item(s) op je bord"
+                    if msg not in seen:
+                        seen.add(msg)
+                        notes.append(msg)
+                    break
+
+    for i, (owned_i, card_i) in enumerate(order):
+        for rule in card_i.positional_rules:
+            if not rule.is_combat or rule.polarity < 0:
+                continue
+            matched_names: list[str] = []
+            for j in _targets_for_rule(i, n, rule):
+                if j == i and not rule.include_origin:
+                    continue
+                owned_j, card_j = order[j]
+                if rule.role == "trigger" and card_j.cooldown_ms <= 0:
+                    continue
+                if rule.action_type in ("TActionCardHaste", "TActionCardCharge", "TActionCardReload", "TActionCardFlyingStart") and card_j.cooldown_ms <= 0:
+                    continue
+                if card_matches_condition(card_j, rule.condition, owned_j.tier):
+                    matched_names.append(_disp(owned_j))
+            if not matched_names:
+                continue
+            effect = _describe_rule_effect(rule)
+            if rule.target_mode == "LeftMostCard":
+                msg = f"{_disp(owned_i)} activeert op {matched_names[0]} (uiterst links → {effect})"
+            elif rule.target_mode == "RightMostCard":
+                msg = f"{_disp(owned_i)} activeert op {matched_names[0]} (uiterst rechts → {effect})"
+            else:
+                rel = MODE_NL.get(rule.target_mode, "bij")
+                targets_str = " & ".join(dict.fromkeys(matched_names))
+                msg = f"Zet {_disp(owned_i)} {rel} {targets_str} ({effect})"
+            if msg not in seen:
+                seen.add(msg)
+                notes.append(msg)
+
+    for o_e, c_e in order:
+        if not o_e.enchantment:
+            continue
+        spec = c_e.enchantments.get(o_e.enchantment)
+        if spec and spec.tags:
+            detail = f"geeft tag {', '.join(spec.tags)}"
+        elif spec and spec.produces:
+            detail = f"geeft {', '.join(sorted(spec.produces))}-synergie"
+        elif spec and spec.adds_multicast > 0:
+            detail = "+1 Multicast"
+        elif spec and spec.tooltips:
+            detail = spec.tooltips[0]
+        else:
+            detail = "actieve enchantment"
+        msg = f"🔮 {o_e.enchantment} op {o_e.title}: {detail}"
+        if msg not in seen:
+            seen.add(msg)
+            notes.append(msg)
+
+    if slot_effects:
+        eff_starts = (
+            list(slot_starts)
+            if slot_starts is not None and len(slot_starts) == n
+            else [
+                sum(max(1, order[j][1].slots) for j in range(i)) for i in range(n)
+            ]
+        )
+        for i, (o_s, c_s) in enumerate(order):
+            s0 = eff_starts[i]
+            for slot_idx in range(s0, s0 + max(1, c_s.slots)):
+                eff = slot_effects.get(slot_idx)
+                if not eff:
+                    continue
+                lbl = SLOT_EFFECT_LABELS.get(eff, eff)
+                if eff == "Heated" and (
+                    c_s.wants_heated
+                    or ("Heated" in c_s.references or "HeatedReference" in c_s.hidden_tags)
+                ):
+                    msg = f"{lbl} (Vak {slot_idx + 1}): zet {o_s.title} hier voor Heated-synergie"
+                elif eff == "Chilled" and (
+                    c_s.wants_chilled
+                    or ("Chilled" in c_s.references or "ChilledReference" in c_s.hidden_tags)
+                ):
+                    msg = f"{lbl} (Vak {slot_idx + 1}): zet {o_s.title} hier voor Chilled-synergie"
+                elif eff.startswith("Note_") and c_s.cooldown_ms > 0 and _card_matches_note(c_s, eff):
+                    msg = f"{lbl} (Vak {slot_idx + 1}): {o_s.title} krijgt cooldown-reductie"
+                else:
+                    continue
+                if msg not in seen:
+                    seen.add(msg)
+                    notes.append(msg)
+
+    if non_combat_stash:
+        econ_names = ", ".join(dict.fromkeys(o.title for o, _ in non_combat_stash))
+        notes.append(
+            f"Economy-items in stash gehouden (geen gevechtswaarde op het bord): {econ_names}"
+        )
+    return notes[:12]
+
+
+def find_best_order(
+    items: list[tuple[OwnedItem, CardItem]],
+    meta_counts: dict[str, int] | None = None,
+    skills: list[SkillCard] | None = None,
+    fast: bool = False,
+    max_slots: int = MAX_BOARD_SLOTS,
+    slot_effects: dict[int, str] | None = None,
+) -> tuple[list[tuple[OwnedItem, CardItem]], tuple[float, float, float, float]]:
+    k = len(items)
+    has_slot_eff = bool(slot_effects and any(v for v in slot_effects.values()))
+
+    def _eval(cand: list[tuple[OwnedItem, CardItem]]) -> tuple[float, float, float, float]:
+        if has_slot_eff:
+            return _best_starts_for_order(
+                cand, max_slots, meta_counts, skills=skills, slot_effects=slot_effects
+            )[1]
+        return score_board_order(cand, meta_counts, skills=skills)
+
+    if k <= 1:
+        return list(items), _eval(items)
+
+    if k <= 6 or (k <= 7 and not fast and not has_slot_eff):
+        best_perm = list(items)
+        best_scores = _eval(best_perm)
+        for perm in itertools.permutations(items):
+            sc = _eval(list(perm))
+            if sc[0] > best_scores[0]:
+                best_scores = sc
+                best_perm = list(perm)
+        return best_perm, best_scores
+
+    rng = random.Random(42)
+    base = sorted(
+        items,
+        key=lambda pair: (
+            1 if _has_neighbor_self_charge(pair[1]) else 0,
+            len([r for r in pair[1].positional_rules if r.is_combat]),
+            compute_item_combat_power(pair[0], pair[1], meta_counts),
+        ),
+        reverse=True,
+    )
+    n_shuffles = 2 if (fast and has_slot_eff) else (3 if fast else (4 if has_slot_eff else 8))
+    candidates = [list(items), base]
+    for _ in range(n_shuffles):
+        shuffled = list(items)
+        rng.shuffle(shuffled)
+        candidates.append(shuffled)
+
+    best_order = list(items)
+    best_scores = _eval(best_order)
+
+    for cand in candidates:
+        cur = list(cand)
+        cur_sc = _eval(cur)
+        improved = True
+        while improved:
+            improved = False
+            for i in range(k):
+                for j in range(i + 1, k):
+                    cur[i], cur[j] = cur[j], cur[i]
+                    sc = _eval(cur)
+                    if sc[0] > cur_sc[0] + 1e-6:
+                        cur_sc = sc
+                        improved = True
+                    else:
+                        cur[i], cur[j] = cur[j], cur[i]
+            for i in range(k):
+                el = cur.pop(i)
+                best_pos = i
+                for pos in range(k):
+                    cur.insert(pos, el)
+                    sc = _eval(cur)
+                    if sc[0] > cur_sc[0] + 1e-6:
+                        cur_sc = sc
+                        best_pos = pos
+                        improved = True
+                    cur.pop(pos)
+                cur.insert(best_pos, el)
+        if cur_sc[0] > best_scores[0]:
+            best_scores = cur_sc
+            best_order = cur
+
+    return best_order, best_scores
+
+
+def _select_board_subset(
+    items: list[tuple[OwnedItem, CardItem]],
+    meta_counts: dict[str, int] | None = None,
+    max_slots: int = MAX_BOARD_SLOTS,
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+) -> tuple[
+    list[tuple[OwnedItem, CardItem]],
+    list[tuple[OwnedItem, CardItem]],
+    list[tuple[OwnedItem, CardItem]],
+]:
+    combat_pairs = [(o, c) for o, c in items if c.is_combat_item]
+    non_combat_stash = [(o, c) for o, c in items if not c.is_combat_item]
+
+    total_combat_slots = sum(c.slots for _, c in combat_pairs)
+    if total_combat_slots <= max_slots:
+        return combat_pairs, non_combat_stash, non_combat_stash
+
+    n = len(combat_pairs)
+    tag_freq: dict[str, int] = {}
+    for _, c in combat_pairs:
+        for t in c.tags:
+            tag_freq[t] = tag_freq.get(t, 0) + 1
+
+    def _approx_val(pair: tuple[OwnedItem, CardItem]) -> float:
+        o, c = pair
+        base = compute_item_combat_power(o, c, meta_counts)
+        base += len([r for r in c.positional_rules if r.is_combat]) * 4.5
+        base += sum(tag_freq.get(t, 1) - 1 for t in c.tags) * 1.5
+        if o.section == "Player":
+            base += 0.5
+        return base / max(1, c.slots)
+
+    pool = sorted(combat_pairs, key=_approx_val, reverse=True)
+    if n > 13:
+        top_pool = pool[:13]
+        always_stash = pool[13:]
+    else:
+        top_pool = pool
+        always_stash = []
+
+    m = len(top_pool)
+    top_candidates: list[tuple[float, int, list[tuple[OwnedItem, CardItem]]]] = []
+
+    for mask in range(1, 1 << m):
+        slots = 0
+        sub: list[tuple[OwnedItem, CardItem]] = []
+        for idx in range(m):
+            if mask & (1 << idx):
+                slots += top_pool[idx][1].slots
+                if slots > max_slots:
+                    break
+                sub.append(top_pool[idx])
+        else:
+            _, _, syn, pwr = score_board_order(sub, meta_counts, skills=skills)
+            pos_pot = sum(
+                len([r for r in c.positional_rules if r.is_combat]) * 5.0
+                for _, c in sub
+            )
+            charge_cnt = sum(1 for _, c in sub if _has_neighbor_self_charge(c))
+            loop_pot = max(0, charge_cnt - 1) * 26.0
+            slot_hint = 0.0
+            if slot_effects:
+                active_vals = set(v for v in slot_effects.values() if v)
+                for _, c in sub:
+                    if "Heated" in active_vals and c.wants_heated:
+                        slot_hint += 14.0
+                    if "Chilled" in active_vals and c.wants_chilled:
+                        slot_hint += 14.0
+                    if any(v.startswith("Note_") and _card_matches_note(c, v) for v in active_vals):
+                        slot_hint += 10.0
+            est = syn + pwr + pos_pot + loop_pot + slot_hint + slots * 0.25
+            entry = (est, mask, sub)
+            if len(top_candidates) < 8:
+                heapq.heappush(top_candidates, entry)
+            elif est > top_candidates[0][0]:
+                heapq.heapreplace(top_candidates, entry)
+
+    best_mask = 0
+    best_final_rank = -1e9
+    for _, mask, sub in top_candidates:
+        _, (real_total, _, _, _) = find_best_order(
+            sub,
+            meta_counts,
+            skills=skills,
+            fast=(len(sub) >= 7),
+            max_slots=max_slots,
+            slot_effects=slot_effects,
+        )
+        final_rank = (
+            real_total
+            + sum(c.slots for _, c in sub) * 0.1
+            + sum(0.05 for o, _ in sub if o.section == "Player")
+        )
+        if final_rank > best_final_rank:
+            best_final_rank = final_rank
+            best_mask = mask
+
+    chosen = [top_pool[i] for i in range(m) if best_mask & (1 << i)]
+    combat_stashed = [top_pool[i] for i in range(m) if not (best_mask & (1 << i))] + always_stash
+    return chosen, combat_stashed + non_combat_stash, non_combat_stash
+
+
+def optimize_placement(
+    owned_items: list[OwnedItem],
+    gamedata: GameData,
+    builds: list[dict[str, Any]] | None = None,
+    max_slots: int = MAX_BOARD_SLOTS,
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    pairs: list[tuple[OwnedItem, CardItem]] = []
+    for o in owned_items:
+        card = gamedata.get_effective_item(o.template_id, o.enchantment)
+        if card:
+            pairs.append((o, card))
+
+    if not pairs:
+        return {
+            "score": 0.0,
+            "current_score": 0.0,
+            "score_delta": 0.0,
+            "positional_score": 0.0,
+            "synergy_score": 0.0,
+            "used_slots": 0,
+            "max_slots": max_slots,
+            "recommended_board": [],
+            "recommended_stash": [],
+            "from_stash_ids": [],
+            "has_changes": False,
+            "board_pool_count": 0,
+            "stash_pool_count": 0,
+            "explanations": [],
+            "swap_suggestions": [],
+        }
+
+    meta_counts = _build_meta_counts(builds)
+    current_board_pairs = sorted(
+        [(o, c) for o, c in pairs if o.section == "Player"],
+        key=lambda p: p[0].socket,
+    )
+    cur_starts: list[int] = []
+    used_sockets: set[int] = set()
+    valid_sockets = True
+    for o, c in current_board_pairs:
+        s0 = int(o.socket)
+        span = range(s0, s0 + max(1, c.slots))
+        if s0 < 0 or s0 + max(1, c.slots) > max_slots or any(s in used_sockets for s in span):
+            valid_sockets = False
+            break
+        used_sockets.update(span)
+        cur_starts.append(s0)
+    if not valid_sockets:
+        cur_starts = []
+        cc = 0
+        for _, c in current_board_pairs:
+            cur_starts.append(cc)
+            cc += max(1, c.slots)
+
+    current_score = (
+        round(
+            score_board_order(
+                current_board_pairs,
+                meta_counts,
+                skills=skills,
+                slot_effects=slot_effects,
+                slot_starts=cur_starts,
+            )[0],
+            1,
+        )
+        if current_board_pairs
+        else 0.0
+    )
+
+    chosen, stashed, non_combat_stash = _select_board_subset(
+        pairs,
+        meta_counts=meta_counts,
+        max_slots=max_slots,
+        skills=skills,
+        slot_effects=slot_effects,
+    )
+    best_order, _ = find_best_order(
+        chosen,
+        meta_counts,
+        skills=skills,
+        max_slots=max_slots,
+        slot_effects=slot_effects,
+    )
+    best_starts, (total, pos_s, syn_s, _pwr_s) = _best_starts_for_order(
+        best_order,
+        max_slots,
+        meta_counts,
+        skills=skills,
+        slot_effects=slot_effects,
+    )
+
+    board_out: list[dict[str, Any]] = []
+    used_slots = 0
+    for idx, (o, c) in enumerate(best_order):
+        s0 = best_starts[idx]
+        d = o.to_dict(c)
+        d["slot_start"] = s0
+        d["slot_end"] = s0 + c.slots - 1
+        d["active_slot_effects"] = [
+            slot_effects[s]
+            for s in range(s0, s0 + max(1, c.slots))
+            if slot_effects and slot_effects.get(s)
+        ]
+        used_slots += c.slots
+        board_out.append(d)
+
+    stash_out = [o.to_dict(c) for o, c in stashed]
+
+    score_val = round(total, 1)
+    score_delta = round(score_val - current_score, 1)
+    from_stash_ids = [o.instance_id for o, _ in best_order if o.section == "Storage"]
+    has_changes = [(o.instance_id, s) for (o, _), s in zip(best_order, best_starts)] != [
+        (o.instance_id, s) for (o, _), s in zip(current_board_pairs, cur_starts)
+    ]
+
+    swap_suggestions: list[str] = []
+    moved_to_board = [o.title for o, _ in best_order if o.section == "Storage"]
+    moved_to_stash = [o.title for o, _ in stashed if o.section == "Player"]
+    if moved_to_board and moved_to_stash:
+        swap_suggestions.append(
+            f"Wissel: zet {', '.join(moved_to_board)} op het bord en verplaats {', '.join(moved_to_stash)} naar de stash."
+        )
+    elif moved_to_board:
+        swap_suggestions.append(
+            f"Plaats {', '.join(moved_to_board)} vanuit de stash op het bord."
+        )
+    elif moved_to_stash:
+        swap_suggestions.append(
+            f"Verplaats {', '.join(moved_to_stash)} naar de stash (niet-combat/zwakker)."
+        )
+
+    return {
+        "score": score_val,
+        "current_score": current_score,
+        "score_delta": score_delta,
+        "positional_score": round(pos_s, 1),
+        "synergy_score": round(syn_s, 1),
+        "used_slots": used_slots,
+        "max_slots": max_slots,
+        "recommended_board": board_out,
+        "recommended_stash": stash_out,
+        "from_stash_ids": from_stash_ids,
+        "has_changes": has_changes,
+        "board_pool_count": sum(1 for o, _ in pairs if o.section == "Player"),
+        "stash_pool_count": sum(1 for o, _ in pairs if o.section == "Storage"),
+        "explanations": _explain_order(
+            best_order,
+            non_combat_stash,
+            skills=skills,
+            slot_effects=slot_effects,
+            slot_starts=best_starts,
+        ),
+        "swap_suggestions": swap_suggestions,
+    }
+
+
+def match_meta_builds(
+    hero: str,
+    owned_items: list[OwnedItem],
+    builds: list[dict[str, Any]],
+    limit: int = 8,
+    gamedata: GameData | None = None,
+) -> list[dict[str, Any]]:
+    owned_ids = {o.template_id for o in owned_items}
+    board_ids = {o.template_id for o in owned_items if o.section == "Player"}
+    hero_clean = (hero or "").strip()
+    hero_lower = hero_clean.lower()
+
+    owned_tags: Counter[str] = Counter()
+    if gamedata is not None:
+        for o in owned_items:
+            c = gamedata.get_effective_item(o.template_id, o.enchantment)
+            if not c:
+                continue
+            weight = 2 if o.section == "Player" else 1
+            for tg in set(c.tags) | set(c.hidden_tags) | set(c.produces):
+                if tg and tg != "Loot":
+                    owned_tags[tg] += weight
+
+    filtered = [
+        b
+        for b in builds
+        if (not hero_clean or b.get("hero", "").lower() == hero_lower)
+        or sum(1 for tid in (b.get("item_ids") or []) if tid in owned_ids) >= 2
+    ]
+    if not filtered:
+        filtered = list(builds)
+
+    ranked: list[dict[str, Any]] = []
+    for b in filtered:
+        item_ids = b.get("item_ids") or []
+        item_titles = b.get("item_titles") or []
+        if not item_ids:
+            continue
+        matched: list[dict[str, str]] = []
+        missing: list[dict[str, str]] = []
+        board_match_count = 0
+        build_tags: set[str] = set()
+        for tid, tname in zip(item_ids, item_titles):
+            entry = {"template_id": tid, "title": tname}
+            if tid in owned_ids:
+                matched.append(entry)
+                if tid in board_ids:
+                    board_match_count += 1
+            else:
+                missing.append(entry)
+            if gamedata is not None and owned_tags:
+                c = gamedata.get_item(tid)
+                if c:
+                    for tg in set(c.tags) | set(c.hidden_tags) | set(c.produces):
+                        if tg and tg != "Loot":
+                            build_tags.add(tg)
+
+        tag_overlap = (
+            sum(min(3, owned_tags[tg]) for tg in build_tags if tg in owned_tags)
+            if owned_tags
+            else 0
+        )
+        is_same_hero = (not hero_clean) or (b.get("hero", "").lower() == hero_lower)
+        pct = round(100.0 * len(matched) / len(item_ids), 1)
+        ranked.append(
+            {
+                "id": b.get("id"),
+                "hero": b.get("hero"),
+                "title": b.get("title"),
+                "archetype": b.get("archetype"),
+                "author": b.get("author"),
+                "date": b.get("date"),
+                "url": b.get("url"),
+                "image_url": b.get("image_url"),
+                "quote": b.get("quote"),
+                "matched": matched,
+                "missing": missing,
+                "match_pct": pct,
+                "match_count": len(matched),
+                "board_match_count": board_match_count,
+                "tag_overlap": tag_overlap,
+                "is_same_hero": is_same_hero,
+                "total_items": len(item_ids),
+            }
+        )
+
+    ranked.sort(
+        key=lambda x: (
+            x["match_count"],
+            x["board_match_count"],
+            1 if x["is_same_hero"] else 0,
+            x["match_pct"],
+            x["tag_overlap"],
+            x.get("date") or "",
+        ),
+        reverse=True,
+    )
+    return ranked[:limit]
+
+
+def recommend_offers(
+    hero: str,
+    owned_items: list[OwnedItem],
+    offered_items: list[dict[str, Any]],
+    builds: list[dict[str, Any]],
+    gamedata: GameData,
+    max_slots: int = MAX_BOARD_SLOTS,
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    if not offered_items:
+        return []
+
+    hero_clean = (hero or "").strip()
+    hero_builds = [
+        b for b in builds if not hero_clean or b.get("hero", "").lower() == hero_clean.lower()
+    ]
+    baseline = optimize_placement(
+        owned_items,
+        gamedata,
+        builds=hero_builds,
+        max_slots=max_slots,
+        skills=skills,
+        slot_effects=slot_effects,
+    )
+    base_score = baseline["score"]
+    owned_ids = {o.template_id for o in owned_items}
+
+    in_progress_builds = [
+        b for b in hero_builds if any(tid in owned_ids for tid in (b.get("item_ids") or []))
+    ]
+
+    results: list[dict[str, Any]] = []
+    for idx, offer in enumerate(offered_items):
+        tid = offer.get("template_id", "")
+        sim_ench = normalize_enchantment(offer.get("enchantment"))
+        card = gamedata.get_effective_item(tid, sim_ench)
+        if not card:
+            continue
+
+        reasons: list[str] = []
+        raw_points = 0.0
+        if sim_ench:
+            reasons.append(f"Met {sim_ench}-enchantment")
+
+        is_upgrade = tid in owned_ids
+        if is_upgrade:
+            raw_points += 28.0
+            reasons.append("Upgrade voor een item dat je al hebt!")
+
+        sim_item = OwnedItem(
+            instance_id=f"sim_{idx}_{tid[:6]}",
+            template_id=card.id,
+            title=card.title,
+            size=card.size,
+            slots=card.slots,
+            tier=card.starting_tier,
+            socket=99,
+            section="Storage",
+            enchantment=sim_ench,
+        )
+        with_offer = optimize_placement(
+            owned_items + [sim_item],
+            gamedata,
+            builds=hero_builds,
+            max_slots=max_slots,
+            skills=skills,
+            slot_effects=slot_effects,
+        )
+        delta = with_offer["score"] - base_score
+
+        if is_upgrade:
+            delta = max(delta, 10.0)
+
+        raw_points += max(-10.0, delta) * 1.15
+        if delta >= 12.0 and not is_upgrade:
+            reasons.append(f"Sterke bord-synergie (+{delta:.0f} synergie-score)")
+        elif delta >= 5.0 and not is_upgrade:
+            reasons.append(f"Past goed bij je huidige bord (+{delta:.0f})")
+
+        in_prog_hits = [
+            b for b in in_progress_builds if tid in (b.get("item_ids") or [])
+        ]
+        meta_hits = [b for b in hero_builds if tid in (b.get("item_ids") or [])]
+
+        if in_prog_hits:
+            raw_points += min(24.0, 12.0 + len(in_prog_hits) * 4.0)
+            b_names = ", ".join(
+                (b.get("archetype") or b.get("title") or "Meta Build")
+                for b in in_prog_hits[:2]
+            )
+            reasons.append(f"Sluit aan op lopende meta-build: {b_names}")
+        elif meta_hits:
+            raw_points += min(12.0, len(meta_hits) * 2.5)
+            reasons.append(f"Veelgebruikt in {len(meta_hits)}x 10-win builds")
+
+        if hero_clean and card.heroes and hero_clean not in card.heroes and "Common" not in card.heroes:
+            raw_points -= 8.0
+            reasons.append(f"Off-hero item ({', '.join(card.heroes)})")
+        elif hero_clean and hero_clean in card.heroes:
+            raw_points += 4.0
+
+        if skills:
+            matched_skills: list[str] = []
+            for sk in skills:
+                if any(
+                    r.is_combat and r.polarity > 0 and card_matches_condition(card, r.condition, card.starting_tier)
+                    for r in sk.positional_rules
+                ) or any(
+                    sr.is_combat and sr.polarity > 0 and card_matches_condition(card, sr.condition, card.starting_tier)
+                    for sr in sk.section_rules
+                ):
+                    matched_skills.append(sk.title)
+            if matched_skills:
+                reasons.append(
+                    f"Versterkt door skill: {', '.join(dict.fromkeys(matched_skills[:3]))}"
+                )
+
+        on_new_board = any(
+            it["instance_id"] == sim_item.instance_id
+            for it in with_offer["recommended_board"]
+        )
+        swapped_out = [
+            it["title"]
+            for it in with_offer["recommended_stash"]
+            if it["instance_id"] != sim_item.instance_id
+            and any(b["instance_id"] == it["instance_id"] for b in baseline["recommended_board"])
+        ]
+        if on_new_board and swapped_out:
+            reasons.append(f"Vervangt {', '.join(swapped_out)} op bord")
+        elif not on_new_board and not is_upgrade:
+            if not card.is_combat_item:
+                reasons.append("Economy/stash item (helpt buiten gevechten)")
+            else:
+                raw_points -= 6.0
+                reasons.append("Komt nu in stash (bord zit vol of lagere waarde)")
+
+        if not reasons:
+            reasons.append("Neutrale vulling voor je pool")
+
+        norm_score = max(0, min(100, round(32 + raw_points * 1.15)))
+
+        results.append(
+            {
+                "template_id": card.id,
+                "title": card.title,
+                "enchantment": sim_ench,
+                "size": card.size,
+                "slots": card.slots,
+                "starting_tier": card.starting_tier,
+                "heroes": card.heroes,
+                "tags": card.tags,
+                "tooltips": card.tooltips,
+                "source": offer.get("source", "manual"),
+                "confidence": offer.get("confidence", 100.0),
+                "score": norm_score,
+                "synergy_delta": round(delta, 1),
+                "is_upgrade": is_upgrade,
+                "meta_build_count": len(meta_hits),
+                "in_progress_build_count": len(in_prog_hits),
+                "reasons": reasons,
+                "preview_board": with_offer,
+            }
+        )
+
+    results.sort(key=lambda r: (r["score"], r["synergy_delta"]), reverse=True)
+    for rank, r in enumerate(results, start=1):
+        r["rank"] = rank
+        if rank == 1 and r["score"] >= 55:
+            r["verdict"] = "Beste keuze"
+        elif r["score"] >= 60:
+            r["verdict"] = "Sterke optie"
+        elif r["score"] >= 40:
+            r["verdict"] = "Situationeel"
+        else:
+            r["verdict"] = "Overslaan"
+    return results
+
+
+def recommend_skills(
+    hero: str,
+    owned_items: list[OwnedItem],
+    offered_skills: list[dict[str, Any]],
+    builds: list[dict[str, Any]],
+    gamedata: GameData,
+    max_slots: int = MAX_BOARD_SLOTS,
+    current_skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    if not offered_skills:
+        return []
+
+    hero_clean = (hero or "").strip()
+    hero_builds = [
+        b for b in builds if not hero_clean or b.get("hero", "").lower() == hero_clean.lower()
+    ]
+    cur_sks = list(current_skills or [])
+    cur_skill_ids = {s.id for s in cur_sks}
+
+    baseline = optimize_placement(
+        owned_items,
+        gamedata,
+        builds=hero_builds,
+        max_slots=max_slots,
+        skills=cur_sks,
+        slot_effects=slot_effects,
+    )
+    base_score = baseline["score"]
+    board_cards: list[tuple[CardItem, str]] = []
+    for it in baseline.get("recommended_board") or []:
+        c = gamedata.get_effective_item(it.get("template_id", ""), it.get("enchantment"))
+        if c:
+            board_cards.append((c, it.get("tier") or c.starting_tier))
+
+    skill_tier_pts = {"Bronze": 0.0, "Silver": 4.0, "Gold": 9.0, "Diamond": 14.0, "Legendary": 16.0}
+    results: list[dict[str, Any]] = []
+
+    for offer in offered_skills:
+        tid = offer.get("template_id", "")
+        sk = gamedata.get_skill(tid)
+        if not sk:
+            continue
+
+        already_owned = sk.id in cur_skill_ids
+        with_sk = optimize_placement(
+            owned_items,
+            gamedata,
+            builds=hero_builds,
+            max_slots=max_slots,
+            skills=cur_sks if already_owned else cur_sks + [sk],
+            slot_effects=slot_effects,
+        )
+        board_delta = with_sk["score"] - base_score
+
+        sec_matched_cards: set[str] = set()
+        for sr in sk.section_rules:
+            if not sr.is_combat or sr.polarity <= 0:
+                continue
+            for c, tier in board_cards:
+                if card_matches_condition(c, sr.condition, tier):
+                    sec_matched_cards.add(c.title)
+
+        pos_matched_cards: set[str] = set()
+        pos_modes: list[str] = []
+        for pr in sk.positional_rules:
+            if not pr.is_combat or pr.polarity <= 0:
+                continue
+            pos_modes.append(MODE_NL.get(pr.target_mode, pr.target_mode))
+            for c, tier in board_cards:
+                if card_matches_condition(c, pr.condition, tier):
+                    pos_matched_cards.add(c.title)
+
+        raw = 35.0
+        raw += max(-6.0, min(22.0, board_delta)) * 2.2
+        raw += min(24.0, len(sec_matched_cards) * 6.0)
+        if pos_matched_cards:
+            raw += 10.0
+        raw += skill_tier_pts.get(sk.starting_tier, 0.0)
+        if hero_clean and (hero_clean in sk.heroes or "Common" in sk.heroes):
+            raw += 6.0
+        if already_owned:
+            raw -= 30.0
+
+        norm_score = max(0, min(100, round(raw)))
+
+        reasons: list[str] = []
+        if already_owned:
+            reasons.append("Je hebt deze skill al (upgrade niet dubbel nodig)")
+        if board_delta >= 2.0:
+            reasons.append(f"+{board_delta:.1f} bordscore met optimale plaatsing")
+        if sec_matched_cards:
+            sample = ", ".join(sorted(sec_matched_cards)[:3])
+            reasons.append(f"Versterkt {len(sec_matched_cards)} bord-item(s): {sample}")
+        if pos_matched_cards:
+            reasons.append(
+                f"Positie-skill ({', '.join(dict.fromkeys(pos_modes[:2]))}): werkt op {', '.join(sorted(pos_matched_cards)[:2])}"
+            )
+        if sk.starting_tier in ("Gold", "Diamond", "Legendary"):
+            reasons.append(f"Sterke start-tier: {sk.starting_tier}")
+        if not reasons:
+            reasons.append("Algemene skill (weinig directe overlap met je huidige bord)")
+
+        results.append(
+            {
+                "template_id": sk.id,
+                "title": sk.title,
+                "starting_tier": sk.starting_tier,
+                "heroes": sk.heroes,
+                "tags": sk.tags,
+                "tooltips": sk.tooltips,
+                "icon_url": f"/api/skill-icons/{sk.id}",
+                "source": offer.get("source", "manual"),
+                "confidence": offer.get("confidence", 100.0),
+                "score": norm_score,
+                "synergy_delta": round(board_delta, 1),
+                "reasons": reasons,
+            }
+        )
+
+    results.sort(key=lambda r: (r["score"], r["synergy_delta"]), reverse=True)
+    for rank, r in enumerate(results, start=1):
+        r["rank"] = rank
+        if r["score"] >= 74:
+            r["verdict"] = "Beste keuze"
+        elif r["score"] >= 56:
+            r["verdict"] = "Sterke optie"
+        elif r["score"] >= 38:
+            r["verdict"] = "Situationeel"
+        else:
+            r["verdict"] = "Overslaan"
+    return results
+
+
+def recommend_encounters(
+    hero: str,
+    owned_items: list[OwnedItem],
+    offered_encounters: list[dict[str, Any]],
+    builds: list[dict[str, Any]],
+    gamedata: GameData,
+    max_slots: int = MAX_BOARD_SLOTS,
+    active_skills: list[SkillCard] | None = None,
+    day: int = 1,
+) -> list[dict[str, Any]]:
+    if not offered_encounters:
+        return []
+
+    hero_clean = (hero or "").strip()
+    board_items = [it for it in owned_items if it.section == "Player"]
+    used_slots = sum(it.slots for it in board_items)
+    free_slots = max(0, max_slots - used_slots)
+
+    tag_counts: Counter[str] = Counter()
+    low_tier_combat = 0
+    for it in board_items:
+        card = gamedata.get_effective_item(it.template_id, it.enchantment)
+        if not card:
+            continue
+        for tg in set(card.tags) | set(card.hidden_tags) | set(card.produces):
+            tag_counts[tg] += 1
+        if card.is_combat_item and it.tier in ("Bronze", "Silver"):
+            low_tier_combat += 1
+
+    # Collect missing meta-build items for target tags/sizes
+    matched_builds = match_meta_builds(hero_clean, owned_items, builds, limit=5)
+    missing_meta_cards: list[CardItem] = []
+    seen_missing: set[str] = set()
+    for mb in matched_builds:
+        for m in mb.get("missing") or []:
+            tid = m.get("template_id", "")
+            if tid and tid not in seen_missing:
+                c = gamedata.get_item(tid)
+                if c:
+                    seen_missing.add(tid)
+                    missing_meta_cards.append(c)
+
+    # Check which tags active skills want on the board
+    skill_wanted_tags: set[str] = set()
+    for sk in active_skills or []:
+        for cond_obj in [r.condition for r in sk.positional_rules] + [
+            sr.condition for sr in sk.section_rules
+        ]:
+            if isinstance(cond_obj, dict):
+                for t in cond_obj.get("Tags") or []:
+                    skill_wanted_tags.add(t)
+
+    results: list[dict[str, Any]] = []
+    for offer in offered_encounters:
+        tid = offer.get("template_id", "")
+        enc = gamedata.get_encounter(tid)
+        if not enc:
+            continue
+
+        score = 38.0
+        reasons: list[str] = []
+
+        # 1. Tag matches with current board & meta targets
+        tag_pts = 0.0
+        for tg in enc.focus_tags:
+            board_cnt = tag_counts.get(tg, 0)
+            if board_cnt > 0:
+                add = min(14.0, board_cnt * 7.0)
+                tag_pts += add
+                reasons.append(f"Matcht met {board_cnt} {tg}-item(s) op je bord")
+            if tg in skill_wanted_tags:
+                tag_pts += 6.0
+                reasons.append(f"Ondersteunt je actieve {tg}-skill")
+            meta_for_tag = [
+                c.title
+                for c in missing_meta_cards
+                if tg in c.tags or tg in c.hidden_tags or tg in c.produces
+            ]
+            if meta_for_tag:
+                tag_pts += min(12.0, len(meta_for_tag) * 6.0)
+                reasons.append(f"Kans op gezochte meta-items: {', '.join(meta_for_tag[:2])}")
+        score += min(28.0, tag_pts)
+
+        # 2. Size fit
+        for sz in enc.focus_sizes:
+            meta_for_size = [c.title for c in missing_meta_cards if c.size == sz]
+            if meta_for_size:
+                score += 8.0
+                reasons.append(f"Zoekt {sz} meta-items (o.a. {', '.join(meta_for_size[:2])})")
+            if sz == "Large" and max_slots <= 4 and free_slots < 3:
+                score -= 12.0
+                reasons.append("Let op: bord is nog klein (4 slots) voor Large items")
+            elif sz == "Small" and free_slots == 1:
+                score += 6.0
+                reasons.append("Past direct in je laatste vrije slot")
+
+        # 3. Skill vendor
+        if enc.is_skill_vendor:
+            if len(active_skills or []) < 4:
+                score += 16.0
+                reasons.append("Vroege/extra skill-kans geeft veel waarde")
+            else:
+                score += 8.0
+                reasons.append("Extra skill-optie")
+            if hero_clean and hero_clean.lower() in enc.description.lower():
+                score += 10.0
+                reasons.append(f"Specifieke {hero_clean}-skills")
+
+        # 4. Upgrade / Enchant pedestal
+        upg_spec = parse_upgrade_spec(enc.title, enc.description, enc.card_type)
+        upg_recs: list[dict[str, Any]] = []
+        if upg_spec is not None:
+            upg_recs = recommend_upgrades(
+                hero_clean,
+                owned_items,
+                builds,
+                gamedata,
+                spec=upg_spec,
+                max_slots=max_slots,
+                skills=active_skills,
+            )
+            if upg_recs:
+                top_u = upg_recs[0]
+                diff_txt = f" ({top_u['stat_changes'][0]})" if top_u["stat_changes"] else ""
+                reasons.insert(
+                    0,
+                    f"Beste doelwit: {top_u['title']} ({top_u['current_tier']} → {top_u['next_tier']}{diff_txt})",
+                )
+                score += 24.0 if (top_u["score"] >= 68 or day >= 4) else 18.0
+                if top_u.get("move_leftmost_hint"):
+                    reasons.append(f"Zet {top_u['title']} meest links op je bord")
+            else:
+                score -= 22.0
+                reasons.insert(0, "Geen geschikt item in bezit om te upgraden")
+        elif enc.is_upgrade_or_enchant:
+            if low_tier_combat >= 2:
+                score += 24.0 if day >= 5 else 18.0
+                reasons.append(f"Kan {low_tier_combat} Bronze/Silver combat-item(s) sterker maken")
+            else:
+                score += 6.0
+                reasons.append("Upgrade/Enchant-optie")
+
+        # 5. Economy / XP / Max Health events
+        econ_tags = {"Gold", "Income", "XP"}
+        if any(t in enc.focus_tags for t in econ_tags):
+            score += 14.0 if day <= 4 else 6.0
+            reasons.append("Snelle economy / XP-groei")
+        if "Max Health" in enc.focus_tags:
+            score += 12.0 if day >= 5 else 6.0
+            reasons.append("Extra Max Health voor langere gevechten")
+
+        if not reasons:
+            reasons.append(enc.description or "Algemene shop / encounter keuze")
+
+        norm_score = max(0, min(100, round(score)))
+        results.append(
+            {
+                "template_id": enc.id,
+                "title": enc.title,
+                "card_type": enc.card_type,
+                "description": enc.description,
+                "is_shop": enc.is_shop,
+                "is_skill_vendor": enc.is_skill_vendor,
+                "is_upgrade_or_enchant": enc.is_upgrade_or_enchant,
+                "focus_tags": enc.focus_tags,
+                "focus_sizes": enc.focus_sizes,
+                "upgrade_spec": upg_spec,
+                "best_upgrade": upg_recs[0] if upg_recs else None,
+                "source": offer.get("source", "manual"),
+                "confidence": offer.get("confidence", 100.0),
+                "score": norm_score,
+                "reasons": list(dict.fromkeys(reasons))[:4],
+            }
+        )
+
+    results.sort(key=lambda r: r["score"], reverse=True)
+    for rank, r in enumerate(results, start=1):
+        r["rank"] = rank
+        if r["score"] >= 72:
+            r["verdict"] = "Beste keuze"
+        elif r["score"] >= 55:
+            r["verdict"] = "Sterke optie"
+        elif r["score"] >= 40:
+            r["verdict"] = "Situationeel"
+        else:
+            r["verdict"] = "Overslaan"
+    return results
+
+
+def parse_upgrade_spec(
+    title: str, description: str, card_type: str = ""
+) -> dict[str, Any] | None:
+    """Parse an encounter/pedestal description into concrete item upgrade constraints."""
+    text = f"{title or ''} {description or ''}".lower()
+    if "upgrade" not in text:
+        return None
+    exclusions = (
+        "no upgrades available",
+        "skill upgrade",
+        "sells skill",
+        "upgrade all your",
+        "upgrade all ",
+        "transform and upgrade",
+        "randomizes and upgrade",
+    )
+    if any(ex in text for ex in exclusions):
+        return None
+
+    is_leftmost = "leftmost" in text
+    requires_no_cooldown = "without a cooldown" in text
+
+    if (
+        "bronze-tier or silver-tier" in text
+        or "bronze and silver" in text
+        or "silver or lower" in text
+    ):
+        allowed_tiers = ["Bronze", "Silver"]
+    elif (
+        "bronze-tier" in text
+        or "bronze item" in text
+        or re.search(r"\bupgrade bronze\b", text)
+    ):
+        allowed_tiers = ["Bronze"]
+    elif (
+        "silver-tier" in text
+        or "silver item" in text
+        or re.search(r"\bupgrade silver\b", text)
+    ):
+        allowed_tiers = ["Silver"]
+    elif "gold-tier" in text or "gold item" in text:
+        allowed_tiers = ["Gold"]
+    else:
+        allowed_tiers = ["Bronze", "Silver", "Gold"]
+
+    required_tags: list[str] = []
+    for kw, tag in _UPGRADE_TAG_KEYWORDS:
+        if re.search(rf"\b{re.escape(kw)}s?\b", text) and tag not in required_tags:
+            required_tags.append(tag)
+
+    required_hero = ""
+    m_hero = re.search(
+        r"\bfrom\s+(vanessa|dooley|jules|karnok|mak|pygmalien|stelle)\b", text
+    )
+    if m_hero:
+        required_hero = m_hero.group(1).capitalize()
+
+    parts: list[str] = []
+    if is_leftmost:
+        parts.append("meest linkse")
+    if len(allowed_tiers) == 1:
+        parts.append(f"{allowed_tiers[0]}-")
+    elif allowed_tiers == ["Bronze", "Silver"]:
+        parts.append("Bronze/Silver-")
+    if required_hero:
+        parts.append(f"{required_hero}")
+    if required_tags:
+        parts.append("/".join(required_tags))
+    if requires_no_cooldown:
+        parts.append("passief")
+    scope = " ".join(p for p in parts if p).replace("- ", "-")
+    label = f"Upgrade {scope} item".strip() if scope else "Upgrade een item"
+
+    return {
+        "allowed_tiers": allowed_tiers,
+        "required_tags": required_tags,
+        "required_hero": required_hero,
+        "requires_no_cooldown": requires_no_cooldown,
+        "is_leftmost": is_leftmost,
+        "label": label,
+    }
+
+
+def _compute_tier_stat_changes(
+    card: CardItem, cur_tier: str, next_tier: str
+) -> tuple[list[str], float]:
+    cur_attrs = card.tier_attributes.get(cur_tier) or {}
+    nxt_attrs = card.tier_attributes.get(next_tier) or {}
+    if not cur_attrs or not nxt_attrs:
+        return [], 0.0
+
+    changes: list[str] = []
+    gain_score = 0.0
+
+    def _valid(v: Any) -> float | None:
+        if v is None:
+            return None
+        try:
+            fv = float(v)
+        except (TypeError, ValueError):
+            return None
+        if abs(fv) >= 50000:
+            return None
+        return fv
+
+    cur_cd = _valid(cur_attrs.get("CooldownMax"))
+    nxt_cd = _valid(nxt_attrs.get("CooldownMax"))
+    if cur_cd and nxt_cd and nxt_cd < cur_cd:
+        changes.append(f"⏱️ {cur_cd / 1000:.1f}s → {nxt_cd / 1000:.1f}s")
+        gain_score += min(14.0, (cur_cd - nxt_cd) / 250.0)
+
+    cur_mc = _valid(cur_attrs.get("Multicast")) or 1.0
+    nxt_mc = _valid(nxt_attrs.get("Multicast")) or 1.0
+    if nxt_mc > cur_mc:
+        changes.append(f"✨ {int(cur_mc)}x → {int(nxt_mc)}x")
+        gain_score += 18.0 * (nxt_mc - cur_mc)
+
+    numeric_fields: tuple[tuple[str, str, float], ...] = (
+        ("DamageAmount", "⚔️ Damage", 0.35),
+        ("BurnApplyAmount", "🔥 Burn", 1.8),
+        ("PoisonApplyAmount", "☠️ Poison", 2.0),
+        ("ShieldApplyAmount", "🛡️ Shield", 0.35),
+        ("HealAmount", "💚 Heal", 0.35),
+        ("RegenApplyAmount", "🌿 Regen", 1.5),
+        ("JoyApplyAmount", "✨ Joy", 0.5),
+        ("AmmoMax", "🔫 Ammo", 4.0),
+        ("CritChance", "💥 Crit", 0.6),
+    )
+    for key, lbl, weight in numeric_fields:
+        cv = _valid(cur_attrs.get(key))
+        nv = _valid(nxt_attrs.get(key))
+        if cv is None or nv is None or nv <= cv:
+            continue
+        ci, ni = int(round(cv)), int(round(nv))
+        if ni > ci:
+            suffix = "%" if key == "CritChance" else ""
+            changes.append(f"{lbl} {ci}{suffix} → {ni}{suffix}")
+            gain_score += min(14.0, (nv - cv) * weight)
+
+    duration_fields: tuple[tuple[str, str, float], ...] = (
+        ("HasteAmount", "⚡ Haste", 5.0),
+        ("SlowAmount", "🕸️ Slow", 4.5),
+        ("FreezeAmount", "❄️ Freeze", 7.0),
+        ("ChargeAmount", "🔋 Charge", 6.5),
+    )
+    for key, lbl, weight in duration_fields:
+        cv = _valid(cur_attrs.get(key))
+        nv = _valid(nxt_attrs.get(key))
+        if cv is not None and nv is not None and nv > cv:
+            changes.append(f"{lbl} {cv / 1000:.1f}s → {nv / 1000:.1f}s")
+            gain_score += min(12.0, ((nv - cv) / 1000.0) * weight)
+
+    target_fields: tuple[tuple[str, str], ...] = (
+        ("HasteTargets", "⚡ Haste doelen"),
+        ("SlowTargets", "🕸️ Slow doelen"),
+        ("FreezeTargets", "❄️ Freeze doelen"),
+    )
+    for key, lbl in target_fields:
+        cv = _valid(cur_attrs.get(key))
+        nv = _valid(nxt_attrs.get(key))
+        if cv is not None and nv is not None and nv > cv:
+            changes.append(f"{lbl} {int(cv)} → {int(nv)}")
+            gain_score += 8.0 * (nv - cv)
+
+    if not changes:
+        for key in ("Custom_0", "Custom_1"):
+            cv = _valid(cur_attrs.get(key))
+            nv = _valid(nxt_attrs.get(key))
+            if cv is not None and nv is not None and nv > cv:
+                changes.append(f"✨ Effect {int(cv)} → {int(nv)}")
+                gain_score += 6.0
+                break
+
+    return changes[:4], gain_score
+
+
+def recommend_upgrades(
+    hero: str,
+    owned_items: list[OwnedItem],
+    builds: list[dict[str, Any]],
+    gamedata: GameData,
+    *,
+    spec: dict[str, Any] | None = None,
+    max_slots: int = MAX_BOARD_SLOTS,
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Rank player-owned items by how valuable they are to upgrade right now."""
+    if not owned_items:
+        return []
+
+    eff_spec = spec or {
+        "allowed_tiers": ["Bronze", "Silver", "Gold"],
+        "required_tags": [],
+        "required_hero": "",
+        "requires_no_cooldown": False,
+        "is_leftmost": False,
+        "label": "Upgrade een item",
+    }
+    allowed_tiers = set(eff_spec.get("allowed_tiers") or ("Bronze", "Silver", "Gold"))
+    req_tags = set(eff_spec.get("required_tags") or [])
+    req_hero = str(eff_spec.get("required_hero") or "").strip()
+    req_no_cd = bool(eff_spec.get("requires_no_cooldown"))
+    is_leftmost = bool(eff_spec.get("is_leftmost"))
+
+    hero_clean = (hero or "").strip()
+    hero_builds = [
+        b
+        for b in builds
+        if not hero_clean or b.get("hero", "").lower() == hero_clean.lower()
+    ]
+    meta_counts = _build_meta_counts(hero_builds)
+    owned_ids = {it.template_id for it in owned_items}
+    in_progress_builds = [
+        b
+        for b in hero_builds
+        if any(tid in owned_ids for tid in (b.get("item_ids") or []))
+    ]
+
+    eligible: list[tuple[OwnedItem, CardItem, str]] = []
+    for it in owned_items:
+        nxt = NEXT_TIER_MAP.get(it.tier)
+        if not nxt or it.tier not in allowed_tiers:
+            continue
+        card = gamedata.get_effective_item(it.template_id, it.enchantment)
+        if not card:
+            continue
+        if req_hero and req_hero not in card.heroes:
+            continue
+        if req_tags:
+            card_all_tags = set(card.tags) | set(card.hidden_tags) | set(card.produces)
+            if not (req_tags & card_all_tags):
+                continue
+        if req_no_cd and card.cooldown_ms > 0:
+            continue
+        eligible.append((it, card, nxt))
+
+    if not eligible:
+        return []
+
+    board_eligible = sorted(
+        [(it, c) for it, c, _ in eligible if it.section == "Player"],
+        key=lambda p: p[0].socket,
+    )
+    current_leftmost_id = board_eligible[0][0].instance_id if board_eligible else ""
+
+    results: list[dict[str, Any]] = []
+    for it, card, next_tier in eligible:
+        upgraded = OwnedItem(
+            instance_id=it.instance_id,
+            template_id=it.template_id,
+            title=it.title,
+            size=it.size,
+            slots=it.slots,
+            tier=next_tier,
+            socket=it.socket,
+            section=it.section,
+            enchantment=it.enchantment,
+        )
+        base_power = compute_item_combat_power(it, card, meta_counts)
+        next_power = compute_item_combat_power(upgraded, card, meta_counts)
+        power_delta = max(0.0, next_power - base_power)
+        stat_changes, stat_gain = _compute_tier_stat_changes(card, it.tier, next_tier)
+
+        raw_points = 28.0 + power_delta * 2.1 + stat_gain
+        reasons: list[str] = []
+
+        if stat_changes:
+            reasons.append("Groei: " + " · ".join(stat_changes[:3]))
+
+        if it.section == "Player":
+            raw_points += 16.0
+            reasons.append("Staat actief op je bord")
+        else:
+            raw_points -= 4.0
+            reasons.append("Ligt in je stash (plaats na upgrade of verkoop minder)")
+
+        in_prog_hits = [
+            b for b in in_progress_builds if it.template_id in (b.get("item_ids") or [])
+        ]
+        meta_hits = [
+            b for b in hero_builds if it.template_id in (b.get("item_ids") or [])
+        ]
+        if in_prog_hits:
+            raw_points += min(18.0, 9.0 + len(in_prog_hits) * 3.5)
+            b_name = in_prog_hits[0].get("archetype") or in_prog_hits[0].get("title") or "Meta Build"
+            reasons.append(f"Kern-item in lopende meta-build ({b_name})")
+        elif meta_hits:
+            raw_points += min(10.0, len(meta_hits) * 2.0)
+            reasons.append(f"Gebruikt in {len(meta_hits)}x 10-win builds")
+
+        if card.has_scaling or card.has_self_charge_trigger:
+            raw_points += 10.0
+            reasons.append("Schaalt sterk mee op hogere tier")
+
+        ench = it.enchantment or card.active_enchantment
+        if ench:
+            raw_points += 6.0
+            reasons.append(f"Heeft {ench}-enchantment")
+
+        if not card.is_combat_item:
+            raw_points -= 18.0
+            reasons.append("Economy-item (lagere gevechts-prioriteit)")
+
+        if skills:
+            matched_sk = [
+                sk.title
+                for sk in skills
+                if any(
+                    r.is_combat and r.polarity > 0 and card_matches_condition(card, r.condition, next_tier)
+                    for r in sk.positional_rules
+                )
+            ]
+            if matched_sk:
+                raw_points += 4.0
+                reasons.append(f"Synergie met skill {matched_sk[0]}")
+
+        move_leftmost_hint = False
+        if is_leftmost:
+            if it.section == "Player" and it.instance_id == current_leftmost_id:
+                reasons.append("✓ Staat al meest links op je bord")
+            else:
+                move_leftmost_hint = True
+                reasons.append("⚠️ Zet dit item eerst meest links op je bord")
+
+        norm_score = max(0, min(100, round(raw_points)))
+        results.append(
+            {
+                "instance_id": it.instance_id,
+                "template_id": it.template_id,
+                "title": card.title,
+                "size": card.size,
+                "slots": card.slots,
+                "section": it.section,
+                "current_tier": it.tier,
+                "next_tier": next_tier,
+                "enchantment": it.enchantment,
+                "stat_changes": stat_changes,
+                "move_leftmost_hint": move_leftmost_hint,
+                "score": norm_score,
+                "reasons": list(dict.fromkeys(reasons))[:4],
+            }
+        )
+
+    results.sort(
+        key=lambda r: (
+            -r["score"],
+            0 if r["section"] == "Player" else 1,
+            r["title"],
+        )
+    )
+    for rank, r in enumerate(results, start=1):
+        r["rank"] = rank
+        if r["score"] >= 72:
+            r["verdict"] = "Beste upgrade"
+        elif r["score"] >= 55:
+            r["verdict"] = "Sterke upgrade"
+        elif r["score"] >= 40:
+            r["verdict"] = "Goede optie"
+        else:
+            r["verdict"] = "Lage prioriteit"
+    return results
+
+
+def build_upgrade_advice(
+    hero: str,
+    owned_items: list[OwnedItem],
+    builds: list[dict[str, Any]],
+    gamedata: GameData,
+    *,
+    phase: str = "",
+    current_encounter: dict[str, Any] | None = None,
+    encounter_recommendations: list[dict[str, Any]] | None = None,
+    max_slots: int = MAX_BOARD_SLOTS,
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Detect whether an upgrade opportunity is open and recommend which owned item to upgrade."""
+    spec: dict[str, Any] | None = None
+    trigger_source = ""
+    trigger_title = ""
+    trigger_desc = ""
+
+    if current_encounter and current_encounter.get("title"):
+        t = str(current_encounter.get("title") or "")
+        d = str(current_encounter.get("description") or "")
+        ct = str(current_encounter.get("type") or "")
+        parsed = parse_upgrade_spec(t, d, ct)
+        if parsed is not None:
+            spec = parsed
+            trigger_source = "pedestal"
+            trigger_title = t
+            trigger_desc = d
+
+    if spec is None and phase == "PedestalState":
+        enc_title = str((current_encounter or {}).get("title") or "Upgrade Pedestal")
+        enc_desc = str((current_encounter or {}).get("description") or "")
+        if "enchant" not in f"{enc_title} {enc_desc}".lower():
+            spec = parse_upgrade_spec("Upgrade", "Upgrade an item")
+            trigger_source = "pedestal"
+            trigger_title = enc_title
+            trigger_desc = enc_desc
+
+    if spec is None and encounter_recommendations:
+        for enc_rec in encounter_recommendations:
+            if enc_rec.get("upgrade_spec"):
+                spec = enc_rec["upgrade_spec"]
+                trigger_source = "offer"
+                trigger_title = str(enc_rec.get("title") or "Upgrade")
+                trigger_desc = str(enc_rec.get("description") or "")
+                break
+
+    if spec is None:
+        return {"active": False, "recommendations": []}
+
+    recs = recommend_upgrades(
+        hero,
+        owned_items,
+        builds,
+        gamedata,
+        spec=spec,
+        max_slots=max_slots,
+        skills=skills,
+        slot_effects=slot_effects,
+    )
+    return {
+        "active": True,
+        "trigger_source": trigger_source,
+        "trigger_title": trigger_title,
+        "trigger_description": trigger_desc,
+        "label": spec.get("label") or "Upgrade een item",
+        "is_leftmost": bool(spec.get("is_leftmost")),
+        "recommendations": recs,
+    }

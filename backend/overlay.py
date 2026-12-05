@@ -1,0 +1,439 @@
+"""Frameless always-on-top PyWebView overlay launcher for Bazaar Helper.
+
+Window geometry/collapse persistence pattern adapted from hearn1/bazaar_coach
+``overlay.py`` (MIT).
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+import urllib.request
+import webbrowser
+from pathlib import Path
+from typing import Any
+
+from .config import HOST, PORT, load_settings, save_settings
+
+MIN_WIDTH = 300
+MIN_HEIGHT = 36
+MIN_EXPANDED_HEIGHT = 320
+COLLAPSED_HEIGHT = 64
+MAX_COLLAPSED_HEIGHT = 160
+COLLAPSED_OPACITY = 0.58
+EXPANDED_OPACITY = 1.0
+DEFAULT_GEOMETRY = {"x": 24, "y": 24, "width": 410, "height": 740}
+
+
+def _clamp_collapsed_height(value: Any) -> int:
+    try:
+        h = int(round(float(value)))
+    except (TypeError, ValueError):
+        return COLLAPSED_HEIGHT
+    return max(MIN_HEIGHT, min(MAX_COLLAPSED_HEIGHT, h))
+
+
+def _set_window_opacity(win: Any, opacity: float) -> bool:
+    """Apply native Win32 layered-window alpha transparency to a PyWebView window."""
+    if win is None or sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from webview.platforms import winforms
+
+        uid = getattr(win, "uid", None)
+        form = winforms.BrowserView.instances.get(uid) if uid else None
+        if form is None or not hasattr(form, "Handle"):
+            return False
+        hwnd = int(form.Handle.ToInt64())
+        if not hwnd:
+            return False
+
+        user32 = ctypes.windll.user32
+        gwl_exstyle = -20
+        ws_ex_layered = 0x00080000
+        lwa_alpha = 0x00000002
+        alpha = max(40, min(255, int(round(max(0.15, min(1.0, float(opacity))) * 255))))
+
+        cur_style = int(user32.GetWindowLongW(hwnd, gwl_exstyle))
+        if not (cur_style & ws_ex_layered):
+            user32.SetWindowLongW(hwnd, gwl_exstyle, cur_style | ws_ex_layered)
+        user32.SetLayeredWindowAttributes(hwnd, 0, alpha, lwa_alpha)
+        return True
+    except Exception:
+        return False
+
+
+def _clamp_geometry(raw: Any) -> dict[str, int]:
+    geom = dict(DEFAULT_GEOMETRY)
+    if isinstance(raw, dict):
+        for k in ("x", "y", "width", "height"):
+            if raw.get(k) is not None:
+                try:
+                    geom[k] = int(raw[k])
+                except (TypeError, ValueError):
+                    pass
+    if geom["x"] < -50 or geom["x"] > 8000:
+        geom["x"] = DEFAULT_GEOMETRY["x"]
+    if geom["y"] < 0 or geom["y"] > 4000:
+        geom["y"] = DEFAULT_GEOMETRY["y"]
+    geom["width"] = max(MIN_WIDTH, geom["width"])
+    geom["height"] = max(MIN_EXPANDED_HEIGHT, geom["height"])
+    return geom
+
+
+class OverlayApi:
+    """JS <-> Python bridge exposed via ``window.pywebview.api``.
+
+    IMPORTANT: Keep all internal references (especially ``_window``) private
+    with a leading underscore so PyWebView's JS-bridge introspector never walks
+    WinForms/WebView2 COM properties across threads.
+    """
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        initial_geom: dict[str, int],
+        initial_collapsed: bool,
+        shutdown_fn: Any = None,
+    ) -> None:
+        self._host = host
+        self._port = port
+        self._geom = dict(initial_geom)
+        self._collapsed = bool(initial_collapsed)
+        self._collapsed_height = COLLAPSED_HEIGHT
+        self._shutdown_fn = shutdown_fn
+        self._window: Any = None
+
+    def get_window_state(self) -> dict[str, Any]:
+        return {
+            "x": self._geom["x"],
+            "y": self._geom["y"],
+            "width": self._geom["width"],
+            "height": self._collapsed_height if self._collapsed else self._geom["height"],
+            "expanded_height": self._geom["height"],
+            "collapsed_height": self._collapsed_height,
+            "collapsed": self._collapsed,
+        }
+
+    def move_window(self, x: int, y: int) -> bool:
+        win = self._window
+        if win is None:
+            return False
+        try:
+            nx, ny = int(x), int(y)
+            self._geom["x"] = nx
+            self._geom["y"] = ny
+            win.move(nx, ny)
+            return True
+        except Exception:
+            return False
+
+    def resize_window(self, width: int, height: int) -> bool:
+        win = self._window
+        if win is None:
+            return False
+        try:
+            nw = max(MIN_WIDTH, int(width))
+            nh = max(MIN_HEIGHT, int(height))
+            self._geom["width"] = nw
+            if not self._collapsed and nh >= MIN_EXPANDED_HEIGHT:
+                self._geom["height"] = nh
+            win.resize(nw, nh)
+            return True
+        except Exception:
+            return False
+
+    def save_geometry(self, x: int, y: int, width: int, height: int) -> bool:
+        try:
+            nx = int(x)
+            ny = int(y)
+            nw = max(MIN_WIDTH, int(width))
+            nh = int(height)
+            self._geom["x"] = nx
+            self._geom["y"] = ny
+            self._geom["width"] = nw
+            if not self._collapsed and nh >= MIN_EXPANDED_HEIGHT:
+                self._geom["height"] = nh
+
+            settings = load_settings()
+            settings["overlay_geometry"] = dict(self._geom)
+            save_settings(settings)
+            return True
+        except Exception:
+            return False
+
+    def set_collapsed(
+        self,
+        collapsed: bool,
+        expanded_height: int | None = None,
+        collapsed_height: int | None = None,
+    ) -> dict[str, Any]:
+        try:
+            want_collapsed = bool(collapsed)
+            if collapsed_height is not None:
+                self._collapsed_height = _clamp_collapsed_height(collapsed_height)
+            if not self._collapsed and expanded_height is not None:
+                try:
+                    eh = int(expanded_height)
+                    if eh >= MIN_EXPANDED_HEIGHT:
+                        self._geom["height"] = eh
+                except (TypeError, ValueError):
+                    pass
+
+            self._collapsed = want_collapsed
+            settings = load_settings()
+            settings["overlay_collapsed"] = self._collapsed
+            settings["overlay_geometry"] = dict(self._geom)
+            save_settings(settings)
+
+            target_h = (
+                self._collapsed_height
+                if self._collapsed
+                else max(MIN_EXPANDED_HEIGHT, self._geom["height"])
+            )
+            win = self._window
+            if win is not None:
+                win.resize(max(MIN_WIDTH, self._geom["width"]), target_h)
+                _set_window_opacity(
+                    win, COLLAPSED_OPACITY if self._collapsed else EXPANDED_OPACITY
+                )
+        except Exception:
+            pass
+        return self.get_window_state()
+
+    def sync_collapsed_height(self, collapsed_height: int) -> bool:
+        clamped = _clamp_collapsed_height(collapsed_height)
+        self._collapsed_height = clamped
+        if not self._collapsed:
+            return False
+        win = self._window
+        if win is None:
+            return False
+        try:
+            win.resize(max(MIN_WIDTH, self._geom["width"]), clamped)
+            return True
+        except Exception:
+            return False
+
+    def set_opacity(self, opacity: float) -> bool:
+        return _set_window_opacity(self._window, opacity)
+
+    def open_dashboard(self) -> bool:
+        try:
+            webbrowser.open(f"http://{self._host}:{self._port}/", new=2)
+            return True
+        except Exception:
+            return False
+
+    def open_url(self, url: str) -> bool:
+        if not isinstance(url, str):
+            return False
+        cleaned = url.strip()
+        if not cleaned.startswith(("https://", "http://")):
+            return False
+        try:
+            webbrowser.open(cleaned, new=2)
+            return True
+        except Exception:
+            return False
+
+    def request_shutdown(self) -> bool:
+        try:
+            if self._shutdown_fn is not None:
+                self._shutdown_fn()
+            else:
+                req = urllib.request.Request(
+                    f"http://{self._host}:{self._port}/api/control/shutdown",
+                    data=b"",
+                    method="POST",
+                )
+                urllib.request.urlopen(req, timeout=1.5)
+        except Exception:
+            pass
+        finally:
+            win = self._window
+            if win is not None:
+                try:
+                    win.destroy()
+                except Exception:
+                    pass
+        return True
+
+
+def _is_server_up(host: str, port: int) -> bool:
+    try:
+        with urllib.request.urlopen(f"http://{host}:{port}/api/state", timeout=1.0) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _resolve_backend_python() -> str:
+    """Prefer sibling python.exe when launched via pythonw.exe (safe with CREATE_NO_WINDOW)."""
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe":
+        sibling = exe.with_name("python.exe")
+        if sibling.is_file():
+            return str(sibling)
+    return sys.executable
+
+
+def _start_backend_subprocess(host: str, port: int) -> subprocess.Popen[Any]:
+    cmd = [
+        _resolve_backend_python(),
+        "-m",
+        "uvicorn",
+        "backend.main:app",
+        "--host",
+        host,
+        "--port",
+        str(port),
+        "--log-level",
+        "warning",
+    ]
+    kwargs: dict[str, Any] = {
+        "env": os.environ.copy(),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    return subprocess.Popen(cmd, **kwargs)
+
+
+def _stop_backend_subprocess(proc: subprocess.Popen[Any] | None, host: str, port: int) -> None:
+    if proc is None:
+        return
+    if proc.poll() is not None:
+        return
+    try:
+        req = urllib.request.Request(
+            f"http://{host}:{port}/api/control/shutdown",
+            data=b"",
+            method="POST",
+        )
+        urllib.request.urlopen(req, timeout=1.0)
+    except Exception:
+        pass
+    if proc.poll() is None:
+        try:
+            proc.wait(timeout=2.5)
+        except Exception:
+            pass
+    if proc.poll() is None and sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5.0,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+            proc.wait(timeout=2.0)
+        except Exception:
+            pass
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+            proc.wait(timeout=3.0)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
+
+
+def launch_overlay(
+    host: str = HOST,
+    port: int = PORT,
+    no_mono: bool = False,
+    open_browser: bool = False,
+) -> int:
+    if no_mono:
+        os.environ["BAZAAR_NO_MONO"] = "1"
+
+    backend_proc: subprocess.Popen[Any] | None = None
+    if not _is_server_up(host, port):
+        backend_proc = _start_backend_subprocess(host, port)
+        deadline = time.time() + 15.0
+        while time.time() < deadline:
+            if backend_proc.poll() is not None:
+                break
+            if _is_server_up(host, port):
+                break
+            time.sleep(0.15)
+
+    if open_browser:
+        webbrowser.open(f"http://{host}:{port}/", new=2)
+
+    import webview
+
+    settings = load_settings()
+    geom = _clamp_geometry(settings.get("overlay_geometry"))
+    collapsed = bool(settings.get("overlay_collapsed", False))
+    init_h = COLLAPSED_HEIGHT if collapsed else geom["height"]
+
+    def _shutdown() -> None:
+        _stop_backend_subprocess(backend_proc, host, port)
+
+    api = OverlayApi(
+        host=host,
+        port=port,
+        initial_geom=geom,
+        initial_collapsed=collapsed,
+        shutdown_fn=_shutdown,
+    )
+
+    url = f"http://{host}:{port}/overlay"
+    window = webview.create_window(
+        "Bazaar Helper Overlay",
+        url,
+        width=geom["width"],
+        height=init_h,
+        x=geom["x"],
+        y=geom["y"],
+        frameless=True,
+        easy_drag=False,
+        on_top=True,
+        resizable=True,
+        background_color="#0d1117",
+        min_size=(MIN_WIDTH, MIN_HEIGHT),
+        js_api=api,
+    )
+    api._window = window
+    if collapsed and hasattr(window, "events") and hasattr(window.events, "shown"):
+        def _on_shown() -> None:
+            _set_window_opacity(window, COLLAPSED_OPACITY)
+
+        window.events.shown += _on_shown
+    try:
+        webview.start(debug=False)
+    finally:
+        _stop_backend_subprocess(backend_proc, host, port)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Bazaar Helper Always-On-Top Overlay")
+    parser.add_argument("--host", default=HOST)
+    parser.add_argument("--port", type=int, default=PORT)
+    parser.add_argument("--no-mono", action="store_true", default=False)
+    parser.add_argument("--open-browser", action="store_true", default=False)
+    args = parser.parse_args(argv)
+    return launch_overlay(
+        host=args.host,
+        port=args.port,
+        no_mono=args.no_mono,
+        open_browser=args.open_browser,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+websockets
+pillow
+mss
+rapidfuzz
+httpx
+beautifulsoup4
+UnityPy
+frida
+pywebview

@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Bazaar Helper — Live Adviseur &amp; Bord Optimizer</title>
+  <link rel="stylesheet" href="/static/styles.css?v=12">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-badge">⚖️</span>
+      <div>
+        <h1>Bazaar Helper</h1>
+        <p class="subtitle">Live keuze-adviseur, bord-optimizer &amp; meta builds</p>
+      </div>
+    </div>
+
+    <div class="status-strip">
+      <label class="hero-picker">
+        <span>Hero</span>
+        <select id="hero-select" aria-label="Kies actieve hero">
+          <option value="">Auto / Alle</option>
+          <option value="Vanessa">Vanessa</option>
+          <option value="Pygmalien">Pygmalien</option>
+          <option value="Dooley">Dooley</option>
+          <option value="Mak">Mak</option>
+          <option value="Stelle">Stelle</option>
+          <option value="Jules">Jules</option>
+          <option value="Karnok">Karnok</option>
+        </select>
+      </label>
+
+      <div id="mono-pill" class="pill pill-info" title="Status van Direct Memory Capture (Frida/Mono)">
+        <span class="dot"></span>
+        <span id="mono-status-text">Memory starten...</span>
+      </div>
+
+      <div id="log-pill" class="pill pill-muted" title="Status van Player.log">
+        <span class="dot"></span>
+        <span id="log-status-text">Wachten op log...</span>
+      </div>
+
+      <div id="hud-pill" class="pill pill-subtle" hidden>
+        <span id="hud-stats-text"></span>
+      </div>
+
+      <div id="phase-pill" class="pill pill-info">
+        <span id="day-phase-text">Dag 1 · Idle</span>
+      </div>
+
+      <div id="encounter-pill" class="pill pill-subtle" hidden>
+        <span id="encounter-text"></span>
+      </div>
+
+      <div id="choice-pill" class="pill pill-choice" hidden>
+        <span id="choice-text"></span>
+      </div>
+    </div>
+
+    <div class="actions-bar">
+      <button type="button" id="btn-scan" class="btn btn-primary" title="Scan aangeboden items, skills of shops op het scherm (F8)">
+        📷 Scan (F8)
+      </button>
+      <button type="button" id="btn-auto-scan" class="btn btn-secondary" title="Scan automatisch zodra een winkel-, skill- of shopkeuze opent">
+        ⚡ Auto-scan: AAN
+      </button>
+      <button type="button" id="btn-hover-scan" class="btn btn-secondary" title="Beweeg je muis over items, skills of shops om ze toe te voegen (F9)">
+        🖱️ Hover-Scan (F9)
+      </button>
+      <button type="button" id="btn-load-prev" class="btn btn-secondary" title="Laad je laatste opgeslagen run uit Player-prev.log">
+        📂 Laad laatste run
+      </button>
+      <button type="button" id="btn-refresh-builds" class="btn btn-secondary" title="Haal nieuwste 10-win builds op van bazaar-builds.net">
+        🔄 Meta Builds
+      </button>
+      <button type="button" id="btn-settings" class="btn btn-icon" aria-label="Instellingen en OCR debug" title="Instellingen &amp; OCR debug">
+        ⚙️
+      </button>
+    </div>
+  </header>
+
+  <main class="dashboard">
+    <!-- SECTIE 1: Keuze-Advies (Items, Skills & Shops) -->
+    <section class="panel offers-panel" aria-labelledby="offers-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="offers-heading">1. Keuze-Advies (Items, Skills &amp; Shops)</h2>
+          <p id="offers-hint" class="panel-hint">Detecteert automatisch of via <kbd>F8</kbd> / <kbd>F9</kbd> aangeboden <strong>items</strong>, <strong>skills</strong> en <strong>shops</strong>, of zoek rechts handmatig.</p>
+        </div>
+        <div class="panel-controls">
+          <div class="autocomplete-wrap">
+            <input type="search" id="offer-search" placeholder="+ Zoek item, skill of shop..." autocomplete="off" aria-label="Zoek aangeboden item, skill of shop">
+            <ul id="offer-suggestions" class="suggestions-list" hidden></ul>
+          </div>
+          <button type="button" id="btn-clear-offers" class="btn btn-ghost" title="Wis alle aangeboden keuzes (F10)">
+            Wis (F10)
+          </button>
+        </div>
+      </div>
+
+      <div id="offers-container" class="offers-grid">
+        <div class="empty-state">
+          Nog geen actieve keuzes. Open een shop, skill-keuze of encounter — of druk op <kbd>F8</kbd> / <kbd>F9</kbd>.
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTIE 2: 10-Slot Bord & Plaatsings-Optimizer -->
+    <section class="panel board-panel" aria-labelledby="board-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="board-heading">2. Jouw Bord &amp; Beste Plaatsing (<span id="board-slots-count">0</span>/<span id="board-max-slots">4</span> slots)</h2>
+          <p id="board-score-summary" class="panel-hint">Positie-synergie wordt automatisch berekend uit GameData.db.</p>
+        </div>
+        <div class="panel-controls">
+          <label class="size-picker" title="Huidige bordgrootte (4 op Lv1, 6 op Lv2, 8 op Lv3, 10 op Lv4+)">
+            <span>Veld</span>
+            <select id="board-size-select" aria-label="Bordgrootte in slots">
+              <option value="0">Auto</option>
+              <option value="4">4 slots</option>
+              <option value="6">6 slots</option>
+              <option value="8">8 slots</option>
+              <option value="10">10 slots</option>
+            </select>
+          </label>
+          <div class="segmented" role="group" aria-label="Bordweergave">
+            <button type="button" id="view-optimized" class="seg-btn active">Aanbevolen plaatsing</button>
+            <button type="button" id="view-current" class="seg-btn">Huidige log-volgorde</button>
+          </div>
+          <div class="autocomplete-wrap">
+            <input type="search" id="owned-search" placeholder="+ Eigen item toevoegen..." autocomplete="off" aria-label="Voeg eigen item toe">
+            <ul id="owned-suggestions" class="suggestions-list" hidden></ul>
+          </div>
+          <button type="button" id="btn-best-placement" class="btn btn-primary" title="Bereken de beste plaatsing met alle items op je bord én in je stash">
+            ✨ Beste plaatsing (Bord + Stash)
+          </button>
+          <button type="button" id="btn-sync-board" class="btn btn-secondary" title="Scan je huidige 10-slots bord op het hoofdscherm">
+            🔄 Sync Bord
+          </button>
+          <button type="button" id="btn-reset-board" class="btn btn-ghost" title="Maak bord handmatig leeg">
+            Leegmaken
+          </button>
+        </div>
+      </div>
+
+      <div id="preview-banner" class="preview-banner" hidden>
+        <span>Voorvertoning: bord als je <strong id="preview-item-name"></strong> koopt</span>
+        <button type="button" id="btn-exit-preview" class="btn btn-ghost btn-sm">Terug naar huidig bord</button>
+      </div>
+
+      <div id="opt-banner" class="opt-banner" role="status" aria-live="polite" hidden>
+        <span id="opt-banner-text"></span>
+        <div class="opt-banner-actions">
+          <button type="button" id="btn-apply-opt" class="btn btn-primary btn-sm" hidden>✓ Overnemen naar huidig bord</button>
+          <button type="button" id="btn-close-opt-banner" class="btn btn-ghost btn-sm" aria-label="Melding sluiten">✕</button>
+        </div>
+      </div>
+
+      <div id="board-slots" class="board-slots" aria-label="10-slots bord"></div>
+      <div id="board-slot-effects" class="board-slot-effects" aria-label="Enchantments per bordvak"></div>
+
+      <div class="board-details-grid">
+        <div class="subpanel">
+          <h3>Plaatsings-uitleg &amp; Synergieën</h3>
+          <ul id="explanations-list" class="explanations-list">
+            <li class="muted">Voeg items toe of laad je laatste run om plaatsingsadvies te zien.</li>
+          </ul>
+        </div>
+        <div class="subpanel">
+          <h3>Stash / Rugzak (<span id="stash-count">0</span>)</h3>
+          <div id="stash-list" class="stash-list">
+            <span class="muted">Leeg</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="subpanel skills-strip">
+        <div class="skills-head">
+          <h3>Actieve Skills &amp; Recente Events</h3>
+          <div class="autocomplete-wrap">
+            <input type="search" id="skill-search" placeholder="+ Skill toevoegen..." autocomplete="off" aria-label="Zoek en voeg skill toe">
+            <ul id="skill-suggestions" class="suggestions-list" hidden></ul>
+          </div>
+        </div>
+        <div class="skills-events-row">
+          <div id="skills-list" class="chips-row"><span class="muted">Geen skills</span></div>
+          <div id="events-list" class="events-ticker"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTIE 3: Online Meta Builds -->
+    <section class="panel builds-panel" aria-labelledby="builds-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="builds-heading">3. Online 10-Win Meta Builds</h2>
+          <p id="builds-meta-text" class="panel-hint">Bron: bazaar-builds.net (lokaal gecachet)</p>
+        </div>
+      </div>
+      <div id="builds-grid" class="builds-grid">
+        <div class="empty-state">Meta builds worden geladen...</div>
+      </div>
+    </section>
+
+    <!-- SECTIE 4: Gevechtslog & Match Statistieken -->
+    <section id="combat-log-section" class="panel combat-panel" aria-labelledby="combat-heading">
+      <div class="panel-header">
+        <div>
+          <h2 id="combat-heading">4. Gevechtslog &amp; Match Statistieken</h2>
+          <p id="combat-meta-text" class="panel-hint">Live damage, burn, poison, heal, shield, DPS en gevechtstimelines per ronde.</p>
+        </div>
+        <div class="panel-controls">
+          <div class="segmented" role="group" aria-label="Filter gevechten">
+            <button type="button" class="seg-btn active" data-combat-filter="all">Alle</button>
+            <button type="button" class="seg-btn" data-combat-filter="PVP">PvP</button>
+            <button type="button" class="seg-btn" data-combat-filter="PVE">PvE</button>
+            <button type="button" class="seg-btn" data-combat-filter="won">Winst</button>
+            <button type="button" class="seg-btn" data-combat-filter="lost">Verlies</button>
+          </div>
+          <button type="button" id="btn-toggle-all-fights" class="btn btn-secondary btn-sm" commandfor="combat-fights-list" command="--toggle-all" aria-expanded="false">
+            <span class="expand">Alles uitklappen</span>
+            <span class="collapse">Alles inklappen</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="combat-kpi-grid" class="combat-kpi-grid"></div>
+      <div id="combat-overview-row" class="combat-overview-grid" hidden></div>
+      <div id="combat-fights-list" class="combat-accordion">
+        <div class="empty-state">Start een gevecht om live schade-, heal-, burn- en matchstatistieken te zien.</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Native Modal Dialog: Instellingen & OCR Debug -->
+  <dialog id="settings-dialog" closedby="any" aria-labelledby="settings-title">
+    <div class="dialog-head">
+      <h1 id="settings-title">Instellingen, Hotkeys &amp; OCR Debug</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="btn btn-ghost btn-sm" aria-label="Sluiten">✕</button>
+      </form>
+    </div>
+    <div class="dialog-body">
+      <div class="info-grid">
+        <div>
+          <h3>Direct Memory &amp; Scan-scherm</h3>
+          <label class="setting-toggle">
+            <input type="checkbox" id="mono-capture-toggle" checked>
+            <span>Direct Memory Capture (Frida/Mono) inschakelen</span>
+          </label>
+          <p id="dbg-mono-detail" class="panel-hint" style="margin-bottom: 10px;">Leest bord, goud, HP en winkelkeuzes direct uit TheBazaar.exe (valt automatisch terug op Player.log + OCR).</p>
+          <label class="setting-field">
+            <span>Doelscherm voor OCR-scans</span>
+            <select id="capture-target-select">
+              <option value="primary">Hoofdscherm (altijd primair scherm)</option>
+            </select>
+          </label>
+          <p class="panel-hint" style="margin-bottom: 10px;">Tip: kies je hoofdscherm als het spel daarop draait, of zet het spel op Borderless Windowed.</p>
+          <ul class="key-list">
+            <li><kbd>F8</kbd> — Schermscan van de shop-items (bovenste deel van het spel)</li>
+            <li><kbd>F9</kbd> — Hover-Scan aan/uit (beweeg je muis naar het spel-scherm en hover over elk item)</li>
+            <li><kbd>F10</kbd> — Huidige aangeboden items wissen</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Lokale Spelbestanden</h3>
+          <dl class="paths-list">
+            <dt>GameData.db</dt>
+            <dd id="dbg-db-path">-</dd>
+            <dt>Spelbestanden (icons)</dt>
+            <dd id="dbg-game-dir">-</dd>
+            <dt>Player.log</dt>
+            <dd id="dbg-log-path">-</dd>
+            <dt>Database items</dt>
+            <dd id="dbg-items-count">-</dd>
+            <dt>Laatste OCR scan</dt>
+            <dd id="dbg-ocr-info">-</dd>
+          </dl>
+        </div>
+      </div>
+      <div class="ocr-debug-section">
+        <h3>Laatste OCR Capture &amp; Ruwe Tekst</h3>
+        <div class="ocr-debug-grid">
+          <div class="ocr-img-wrap">
+            <img id="ocr-preview-img" alt="Laatste schermscan" hidden>
+            <p id="ocr-no-img" class="muted">Nog geen screenshot vastgelegd.</p>
+          </div>
+          <pre id="ocr-raw-lines" class="ocr-raw-lines">Geen OCR-regels.</pre>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Native Modal Dialog: Build Screenshot Lightbox -->
+  <dialog id="lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+    <div class="dialog-head">
+      <h1 id="lightbox-title">Meta Build Bord</h1>
+      <form method="dialog">
+        <button type="submit" value="close" class="btn btn-ghost btn-sm" aria-label="Sluiten">✕</button>
+      </form>
+    </div>
+    <div class="dialog-body lightbox-body">
+      <img id="lightbox-img" src="" alt="Meta build screenshot">
+      <p id="lightbox-caption" class="muted"></p>
+    </div>
+  </dialog>
+
+  <!-- Top-layer Hover Preview voor Gevechtslog Items & Skills -->
+  <div id="combat-card-preview" popover="hint" role="tooltip" class="combat-card-preview">
+    <img id="combat-preview-img" class="combat-preview-img" src="" alt="" decoding="async">
+    <div class="combat-preview-caption">
+      <div id="combat-preview-title" class="combat-preview-title"></div>
+      <div id="combat-preview-meta" class="combat-preview-meta"></div>
+    </div>
+  </div>
+
+  <script src="/static/app.js?v=13"></script>
+</body>
+</html>
