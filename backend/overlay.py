@@ -16,7 +16,8 @@ import webbrowser
 from pathlib import Path
 from typing import Any
 
-from .config import HOST, PORT, load_settings, save_settings
+from .config import HOST, LOGS_DIR, PORT, load_settings, save_settings
+from .diagnostics import rotate_file
 
 MIN_WIDTH = 300
 MIN_HEIGHT = 36
@@ -24,6 +25,7 @@ MIN_EXPANDED_HEIGHT = 320
 COLLAPSED_HEIGHT = 64
 MAX_COLLAPSED_HEIGHT = 160
 COLLAPSED_OPACITY = 0.58
+BACKEND_LOG_BACKUPS = 5
 EXPANDED_OPACITY = 1.0
 DEFAULT_GEOMETRY = {"x": 24, "y": 24, "width": 410, "height": 740}
 
@@ -315,14 +317,13 @@ def _start_backend_subprocess(host: str, port: int) -> subprocess.Popen[Any]:
         "warning",
     ]
     # Keep backend output (incl. Mono worker warnings/errors) in a log file so
-    # crashes can be investigated; the previous run is kept as backend.prev.log.
+    # crashes can be investigated; earlier runs are kept as backend.log.1 … .5
+    # (HOME-174: the run before a hard freeze/reboot must survive restarts).
     log_target: Any = subprocess.DEVNULL
     try:
-        log_dir = Path(__file__).resolve().parent.parent / "logs"
-        log_dir.mkdir(exist_ok=True)
-        log_path = log_dir / "backend.log"
-        if log_path.exists():
-            log_path.replace(log_dir / "backend.prev.log")
+        LOGS_DIR.mkdir(exist_ok=True)
+        log_path = LOGS_DIR / "backend.log"
+        rotate_file(log_path, BACKEND_LOG_BACKUPS)
         log_target = open(log_path, "ab")
     except Exception:
         log_target = subprocess.DEVNULL

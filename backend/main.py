@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import time
 from contextlib import asynccontextmanager
 from typing import Any, Callable
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -20,6 +21,7 @@ from .config import (
     BAZAAR_DATA_DIR,
     DATA_DIR,
     GAME_DATA_DB,
+    HEALTH_LOG,
     ICONS_DIR,
     LAST_CAPTURE_PNG,
     PLAYER_LOG,
@@ -28,6 +30,7 @@ from .config import (
     load_settings,
     save_settings,
 )
+from .diagnostics import HealthLog, HealthMonitor
 from .gamedata import GameData
 from .hotkeys import HotkeyListener
 from .i18n import SUPPORTED_LANGUAGES, set_language, t, tr
@@ -43,7 +46,7 @@ from .optimizer import (
     recommend_offers,
     recommend_skills,
 )
-from .version import version_info
+from .version import __version__, version_info
 from .visual_matcher import VisualCardMatcher
 
 logging.basicConfig(
@@ -161,6 +164,12 @@ class AppContext:
         self._broadcast_dirty: bool = False
         self._last_broadcast_ts: float = 0.0
         self._bg_tasks: list[asyncio.Task[Any]] = []
+        # Freeze-diagnose (HOME-174)
+        self.health_log = HealthLog(HEALTH_LOG)
+        self.health: HealthMonitor | None = None
+        self._broadcasts_since_sample: int = 0
+        self.last_payload_ms: float = 0.0
+        self.last_payload_bytes: int = 0
 
     def _player_combatant(self) -> CombatantSpec | None:
         """Player side for the win-chance sim; only built when a monster fight is offered."""
@@ -284,6 +293,22 @@ class AppContext:
             },
         }
 
+    def diag_counters(self) -> dict[str, Any]:
+        """App-tellers voor de health-sample; reset de broadcast-teller."""
+        n, self._broadcasts_since_sample = self._broadcasts_since_sample, 0
+        mm = self.mono_manager
+        return {
+            "ws_clients": len(self.ws_clients),
+            "combat_history": len(self.state.combat_history),
+            "broadcasts": n,
+            "payload_ms": round(self.last_payload_ms, 1),
+            "payload_bytes": self.last_payload_bytes,
+            "mono_state": mm.state if mm else "disabled",
+            "mono_hooked": mm.hooked_count if mm else 0,
+            "mono_live": bool(mm and mm.is_live()),
+            "snapshots": mm.snapshots_received if mm else 0,
+        }
+
     def is_mono_live(self) -> bool:
         return bool(self.mono_manager is not None and self.mono_manager.is_live())
 
@@ -363,11 +388,17 @@ class AppContext:
     async def broadcast_state(self) -> None:
         if not self.ws_clients:
             return
+        t0 = time.perf_counter()
         payload = await asyncio.to_thread(self.compute_payload)
+        self.last_payload_ms = (time.perf_counter() - t0) * 1000.0
+        # Eén keer serialiseren (zelfde formaat als WebSocket.send_json) i.p.v. per client.
+        text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+        self.last_payload_bytes = len(text.encode("utf-8"))
+        self._broadcasts_since_sample += 1
         dead: list[WebSocket] = []
         for ws in list(self.ws_clients):
             try:
-                await ws.send_json(payload)
+                await ws.send_text(text)
             except Exception:
                 dead.append(ws)
         for ws in dead:
@@ -574,7 +605,14 @@ async def lifespan(app: FastAPI):
         on_status_change=ctx.on_mono_status_change,
         enabled=(ctx.mono_capture_enabled and not no_mono),
         on_combat_sim=ctx.on_mono_combat_sim,
+        on_diag_event=ctx.health_log.event,
     )
+    ctx.health = HealthMonitor(
+        ctx.health_log,
+        app_counters=ctx.diag_counters,
+        worker_pid=lambda: ctx.mono_manager.worker_pid if ctx.mono_manager else None,
+    )
+    ctx.health.start(version=__version__)
     if not no_mono:
         await ctx.mono_manager.start()
 
@@ -606,6 +644,8 @@ async def lifespan(app: FastAPI):
 
     yield
 
+    if ctx.health:
+        await ctx.health.stop()
     if ctx.mono_manager:
         await ctx.mono_manager.stop()
     if ctx.log_watcher:
@@ -1226,6 +1266,25 @@ async def api_refresh_builds() -> JSONResponse:
     res = await c.builds_store.refresh()
     await c.broadcast_state()
     return JSONResponse(res)
+
+
+DIAG_CLIENT_MAX_BYTES = 4096
+
+
+@app.post("/api/diag/client")
+async def api_diag_client(request: Request) -> dict[str, Any]:
+    """Klein diag-object van overlay/dashboard als ``client``-regel in health.log."""
+    body = await request.body()
+    if len(body) > DIAG_CLIENT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="diag-object te groot (max 4 KB)")
+    try:
+        data = json.loads(body or b"{}")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="ongeldige JSON")
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="verwacht een JSON-object")
+    written = await asyncio.to_thread(get_ctx().health_log.client, data)
+    return {"ok": True, "written": written}
 
 
 @app.websocket("/ws")

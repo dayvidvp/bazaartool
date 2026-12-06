@@ -1082,6 +1082,9 @@ def _observe_agent_line(msg: str) -> None:
     elif "Frida Mono agent loaded" in msg:
         _emit_status("attaching", "Agent geladen", detail_key="mono.detail.agent_loaded")
         _emit_log("info", msg)
+    elif msg.startswith("CombatSim parsed"):
+        # Freeze-diagnose (HOME-174): parse-duur van gevechten naar health.log.
+        _emit_log("info", msg)
 
 
 MIN_GAME_AGE_S = 20.0
@@ -1209,6 +1212,8 @@ def run_worker(
                     _observe_agent_line(str(payload.get("msg") or ""))
                 elif mtype == "error":
                     _emit_log("error", str(payload.get("msg") or ""))
+                elif mtype == "perf":
+                    _emit({"kind": "perf", "data": {k: v for k, v in payload.items() if k != "type"}})
                 elif mtype == "batch":
                     for sub in payload.get("items") or []:
                         if sub.get("type") == "game_state":

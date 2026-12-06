@@ -13,6 +13,7 @@ data/
 
 # Logs, temp files, OS & editor metadata
 *.log
+logs/
 *.tmp
 .DS_Store
 Thumbs.db

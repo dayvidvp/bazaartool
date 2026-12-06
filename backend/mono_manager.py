@@ -10,6 +10,7 @@ import asyncio
 import importlib.util
 import json
 import logging
+import re
 import subprocess
 import sys
 import time
@@ -41,6 +42,9 @@ def status_label(state: str) -> tuple[str, str]:
 
 STREAM_LIMIT_BYTES = 16 * 1024 * 1024
 
+_STDERR_WARN_RE = re.compile(r"\b(WARNING|ERROR|CRITICAL|Traceback|Exception|Fatal)\b")
+"""Worker-stderr-regels die als WARNING+ gelden (naar backend.log en health.log)."""
+
 GRACEFUL_STOP_TIMEOUT_S = 6.0
 """Time the worker gets after stdin EOF to unload the agent and detach from
 the game on its own. Killing it earlier leaves the agent injected without a
@@ -62,11 +66,15 @@ class MonoCaptureManager:
         enabled: bool = True,
         process_name: str = "TheBazaar.exe",
         on_combat_sim: Callable[[dict[str, Any]], Coroutine[Any, Any, None]] | None = None,
+        on_diag_event: Callable[..., Any] | None = None,
     ) -> None:
         self.loop = loop
         self.on_snapshot = on_snapshot
         self.on_status_change = on_status_change
         self.on_combat_sim = on_combat_sim
+        # Freeze-diagnose (HOME-174): ``on_diag_event(source, msg, **fields)``
+        # schrijft een rate-limited event-regel naar logs/health.log.
+        self.on_diag_event = on_diag_event
         self.enabled = bool(enabled)
         self.process_name = process_name
         self.frida_available = is_frida_available()
@@ -88,6 +96,21 @@ class MonoCaptureManager:
         self._reader_task: asyncio.Task[Any] | None = None
         self._stderr_task: asyncio.Task[Any] | None = None
         self._stopping: bool = False
+
+    @property
+    def worker_pid(self) -> int | None:
+        proc = self._proc
+        if proc is None or proc.returncode is not None:
+            return None
+        return proc.pid
+
+    def _diag(self, source: str, msg: str, **fields: Any) -> None:
+        if self.on_diag_event is None:
+            return
+        try:
+            self.on_diag_event(source, msg, **fields)
+        except Exception:  # noqa: BLE001 - diagnose mag capture nooit breken
+            pass
 
     def is_live(self) -> bool:
         if not self.enabled or self.state != "hooks_active" or self.snapshots_received <= 0:
@@ -204,11 +227,22 @@ class MonoCaptureManager:
             msg = str(frame.get("msg") or "")
             if level == "error":
                 logger.warning("[MonoWorker] %s", msg)
+                self._diag("mono_error", msg, mono_state=self.state)
+            elif msg.startswith("CombatSim parsed"):
+                logger.debug("[MonoWorker] %s", msg)
+                self._diag("combat_parse", msg)
             elif level == "warn":
                 logger.info("[MonoWorker] %s", msg)
             else:
                 logger.debug("[MonoWorker] %s", msg)
             return "log"
+
+        if kind == "perf":
+            data = frame.get("data")
+            if isinstance(data, dict):
+                self._diag("mono_perf", "trage hook", **{k: data.get(k) for k in ("stage", "hook", "hook_duration", "call_count", "status")})
+                return "perf"
+            return None
 
         return None
 
@@ -303,7 +337,12 @@ class MonoCaptureManager:
                 if not line_bytes:
                     break
                 text = line_bytes.decode("utf-8", errors="replace").strip()
-                if text:
+                if not text:
+                    continue
+                if _STDERR_WARN_RE.search(text):
+                    logger.warning("[MonoWorker stderr] %s", text)
+                    self._diag("worker_stderr", text)
+                else:
                     logger.debug("[MonoWorker stderr] %s", text)
         except asyncio.CancelledError:
             return
