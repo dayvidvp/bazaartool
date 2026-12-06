@@ -1,5 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
+  const t = (key, params) => (window.I18n ? window.I18n.t(key, params) : key);
 
   let latestData = null;
   let activeTab = "choices";
@@ -77,20 +78,23 @@
     );
   }
 
-  function verdictClass(v) {
-    if (v === "Beste keuze" || v === "Beste upgrade") return "verdict-best";
-    if (v === "Sterke optie" || v === "Sterke upgrade") return "verdict-strong";
-    if (v === "Situationeel" || v === "Goede optie") return "verdict-situational";
+  function verdictClass(verdict) {
+    const v = String(verdict || "").toLowerCase();
+    if (v.includes("beste") || v.includes("best")) return "verdict-best";
+    if (v.includes("sterke") || v.includes("strong")) return "verdict-strong";
+    if (v.includes("situationeel") || v.includes("situational") || v.includes("goede") || v.includes("good") || v.includes("decent")) {
+      return "verdict-situational";
+    }
     return "verdict-skip";
   }
 
   function encounterKindLabel(e) {
-    if (e.is_skill_vendor) return "Skill-shop";
-    if (e.is_shop) return "Winkel";
-    if (e.is_upgrade_or_enchant || e.card_type === "TCardEncounterPedestal") return "Pedestal";
-    if (e.card_type === "TCardEncounterCombat") return "Gevecht";
-    if (e.card_type === "TCardEncounterStep") return "Event-keuze";
-    return "Event";
+    if (e.is_skill_vendor) return t("kind.skill_shop");
+    if (e.is_shop) return t("kind.shop");
+    if (e.is_upgrade_or_enchant || e.card_type === "TCardEncounterPedestal") return t("kind.pedestal");
+    if (e.card_type === "TCardEncounterCombat") return t("kind.combat");
+    if (e.card_type === "TCardEncounterStep") return t("kind.event_choice");
+    return t("kind.event");
   }
 
   function setTab(tabName, fromUser = false) {
@@ -122,38 +126,38 @@
     const sys = data.system || {};
     const mono = sys.mono || {};
 
-    $("hero-name").textContent = st.hero ? st.hero : "Geen hero";
+    $("hero-name").textContent = st.hero ? st.hero : t("common.no_hero");
 
     const dot = $("status-dot");
     const pill = $("capture-pill");
     let level = "info";
-    let label = "Handmatig";
+    let label = t("ov.capture_manual");
     if (st.mono_active || mono.is_live) {
       level = "good";
-      label = "Direct Memory";
+      label = t("ov.capture_direct");
     } else if (mono.enabled && mono.state === "hooks_active") {
       level = "info";
-      label = "Memory klaar";
+      label = t("ov.capture_ready");
     } else if (mono.enabled && mono.state && mono.state !== "disabled") {
       level = mono.level || "info";
-      label = mono.label || "Wacht op spel";
+      label = mono.label || t("ov.capture_waiting");
     } else if (st.log_active) {
       level = "good";
-      label = "Live log";
+      label = t("ov.capture_live_log");
     } else if (st.source === "prev") {
       level = "info";
-      label = "Vorige run";
+      label = t("ov.capture_prev_run");
     }
     dot.className = `brand-dot ${level}`;
     pill.className = `pill ${level}`;
     pill.textContent = label;
 
-    const hourTxt = st.hour ? ` · u${st.hour}` : "";
-    $("hud-day").textContent = `Dag ${st.day || 1}${hourTxt}`;
+    const hourTxt = st.hour ? ` · ${t("common.hour_short", { hour: st.hour })}` : "";
+    $("hud-day").textContent = `${t("common.day", { day: st.day || 1 })}${hourTxt}`;
 
     const boardUsed = (st.board || []).reduce((acc, it) => acc + (it.slots || 1), 0);
     const maxSlots = st.max_board_slots || 4;
-    $("hud-slots").textContent = `${boardUsed}/${maxSlots} slots`;
+    $("hud-slots").textContent = t("common.slots_count", { used: boardUsed, max: maxSlots });
 
     const goldEl = $("hud-gold");
     if (st.gold !== null && st.gold !== undefined) {
@@ -221,7 +225,7 @@
     }
 
     $("choice-context-label").textContent =
-      cctx.label || (st.stash_open ? "Stash geopend" : "Wachten op winkel, skill of event...");
+      cctx.label || (st.stash_open ? t("ov.choices_stash_open") : t("ov.choices_waiting"));
 
     const rerollEl = $("reroll-chip");
     if (st.reroll_cost !== null && st.reroll_cost !== undefined) {
@@ -237,31 +241,29 @@
 
     const list = $("choices-list");
     if (!totalChoices) {
-      list.innerHTML = `<div class="empty-box">
-        Geen actieve winkel- of eventkeuzes.<br>
-        ${st.mono_active ? "Keuzes verschijnen automatisch zodra je een shop/event opent." : "Druk op <kbd>F8</kbd> of zoek hierboven."}
-      </div>`;
+      list.innerHTML = `<div class="empty-box">${st.mono_active ? t("ov.choices_empty_mono") : t("ov.choices_empty_manual")}</div>`;
       return;
     }
 
     const renderUpgradeSectionHtml = () => {
       if (!upgAdvice.active) return "";
       const isTransform = upgAdvice.mode === "transform";
-      const headLabel = upgAdvice.label || "Upgrade een item";
+      const actionWord = isTransform ? "transform" : "upgrade";
+      const headLabel = upgAdvice.label || t("dash.upgrade_default_label");
       const trigTitle = upgAdvice.trigger_title ? `${escapeHtml(upgAdvice.trigger_title)} · ` : "";
-      let sec = `<div class="section-sep">${isTransform ? "🔀 Transform-Advies" : "⚒️ Upgrade-Advies"}: ${trigTitle}${escapeHtml(headLabel)}</div>`;
+      let sec = `<div class="section-sep">${escapeHtml(isTransform ? t("dash.section_transform") : t("dash.section_upgrade"))}: ${trigTitle}${escapeHtml(headLabel)}</div>`;
       if (upgAdvice.is_leftmost) {
-        sec += `<div class="upgrade-tip-banner">↔️ Sleep het gekozen item eerst meest links op je bord!</div>`;
+        sec += `<div class="upgrade-tip-banner">${escapeHtml(t("ov.upgrade_leftmost_tip"))}</div>`;
       }
       if (!upgRecs.length) {
-        sec += `<div class="empty-box">Geen geschikt item in bezit gevonden voor deze ${isTransform ? "transform" : "upgrade"}.</div>`;
+        sec += `<div class="empty-box">${escapeHtml(t("ov.upgrade_none", { action: actionWord }))}</div>`;
         return sec;
       }
       sec += upgRecs
         .slice(0, 4)
         .map((u) => {
           const isBest = u.rank === 1 && u.score >= 55;
-          const locLbl = u.section === "Player" ? "Op bord" : "In stash";
+          const locLbl = u.section === "Player" ? t("common.on_board") : t("common.in_stash");
           const diffs = (u.stat_changes || [])
             .map((d) => `<span class="upgrade-diff-chip">${escapeHtml(d)}</span>`)
             .join("");
@@ -296,7 +298,7 @@
 
     if (encRecs.length) {
       const allSteps = encRecs.every((e) => e.card_type === "TCardEncounterStep");
-      html += `<div class="section-sep">${allSteps ? "Event-keuzes" : "Shops &amp; Encounters"}</div>`;
+      html += `<div class="section-sep">${escapeHtml(allSteps ? t("ov.section_event_choices") : t("ov.section_shops_encounters"))}</div>`;
       html += encRecs
         .map((e) => {
           const isBest = e.rank === 1 && e.score >= 55;
@@ -307,8 +309,8 @@
           const bu = e.best_upgrade;
           const upgHint = bu
             ? bu.mode === "transform"
-              ? `<div class="enc-upgrade-hint">🔀 Transform-tip: <strong>${escapeHtml(bu.title)}</strong> (${escapeHtml(bu.current_tier)})</div>`
-              : `<div class="enc-upgrade-hint">⚒️ Upgrade-tip: <strong>${escapeHtml(bu.title)}</strong> (${escapeHtml(bu.current_tier)} → ${escapeHtml(bu.next_tier)})</div>`
+              ? `<div class="enc-upgrade-hint">${t("ov.transform_tip_html", { title: escapeHtml(bu.title), tier: escapeHtml(bu.current_tier) })}</div>`
+              : `<div class="enc-upgrade-hint">${t("ov.upgrade_tip_html", { title: escapeHtml(bu.title), from: escapeHtml(bu.current_tier), to: escapeHtml(bu.next_tier) })}</div>`
             : "";
           return `<article class="card ${isBest ? "best" : ""}">
             <div class="card-top">
@@ -338,7 +340,7 @@
     }
 
     if (skillRecs.length) {
-      html += `<div class="section-sep">Aangeboden Skills</div>`;
+      html += `<div class="section-sep">${escapeHtml(t("ov.section_offered_skills"))}</div>`;
       html += skillRecs
         .map((s) => {
           const isBest = s.rank === 1 && s.score >= 55;
@@ -349,7 +351,7 @@
                 <img class="card-art skill" src="/api/skill-icons/${encodeURIComponent(s.template_id)}" alt="">
                 <div class="card-title-wrap">
                   <div class="card-title">#${s.rank} ${escapeHtml(s.title)}</div>
-                  <div class="card-meta">${escapeHtml(s.starting_tier || "Bronze")}${s.synergy_delta > 0 ? ` · +${s.synergy_delta} bord` : ""}</div>
+                  <div class="card-meta">${escapeHtml(s.starting_tier || "Bronze")}${s.synergy_delta > 0 ? escapeHtml(t("ov.board_delta_short", { delta: s.synergy_delta })) : ""}</div>
                 </div>
               </div>
               <span class="verdict-pill ${verdictClass(s.verdict)}">${escapeHtml(s.verdict)}</span>
@@ -360,7 +362,7 @@
             </div>
             ${reasons ? `<ul class="reasons-mini">${reasons}</ul>` : ""}
             <div class="card-actions">
-              <button type="button" class="btn-mini btn-accent" data-pick-skill="${escapeHtml(s.template_id)}">+ Kies</button>
+              <button type="button" class="btn-mini btn-accent" data-pick-skill="${escapeHtml(s.template_id)}">${escapeHtml(t("ov.btn_pick"))}</button>
               <button type="button" class="btn-mini" data-del-skill="${escapeHtml(s.template_id)}">✕</button>
             </div>
           </article>`;
@@ -370,20 +372,20 @@
 
     if (itemRecs.length) {
       if (encRecs.length || skillRecs.length) {
-        html += `<div class="section-sep">Aangeboden Items</div>`;
+        html += `<div class="section-sep">${escapeHtml(t("ov.section_offered_items"))}</div>`;
       }
       html += itemRecs
         .map((r) => {
           const isBest = r.rank === 1 && r.score >= 55;
           const reasons = (r.reasons || []).slice(0, 2).map((rs) => `<li>${escapeHtml(rs)}</li>`).join("");
-          const deltaTxt = r.synergy_delta > 0 ? ` · +${r.synergy_delta} bord` : "";
+          const deltaTxt = r.synergy_delta > 0 ? t("ov.board_delta_short", { delta: r.synergy_delta }) : "";
           return `<article class="card ${isBest ? "best" : ""}">
             <div class="card-top">
               <div class="card-left">
                 <img class="card-art slots-${r.slots || 1}" src="/api/icons/${encodeURIComponent(r.template_id)}?v=3" alt="">
                 <div class="card-title-wrap">
                   <div class="card-title">#${r.rank} ${escapeHtml(r.title)}</div>
-                  <div class="card-meta">${enchBadgeHtml(r.enchantment)}${escapeHtml(r.size)} (${r.slots}s)${deltaTxt}</div>
+                  <div class="card-meta">${enchBadgeHtml(r.enchantment)}${escapeHtml(r.size)} (${r.slots}s)${escapeHtml(deltaTxt)}</div>
                 </div>
               </div>
               <span class="verdict-pill ${verdictClass(r.verdict)}">${escapeHtml(r.verdict)}</span>
@@ -394,7 +396,7 @@
             </div>
             ${reasons ? `<ul class="reasons-mini">${reasons}</ul>` : ""}
             <div class="card-actions">
-              <button type="button" class="btn-mini btn-accent" data-buy-item="${escapeHtml(r.template_id)}">Koop ✓</button>
+              <button type="button" class="btn-mini btn-accent" data-buy-item="${escapeHtml(r.template_id)}">${escapeHtml(t("ov.btn_buy"))}</button>
               <button type="button" class="btn-mini" data-del-item="${escapeHtml(r.template_id)}">✕</button>
             </div>
           </article>`;
@@ -494,8 +496,8 @@
     const optScore = Number(opt.score || 0);
     $("board-score-pill").textContent =
       boardMode === "opt"
-        ? `Beste: ${optScore.toFixed(1)}${delta > 0 ? ` (+${delta.toFixed(1)})` : ""}`
-        : `Huidig: ${curScore.toFixed(1)}`;
+        ? t("ov.score_best", { score: optScore.toFixed(1), delta: delta > 0 ? ` (+${delta.toFixed(1)})` : "" })
+        : t("ov.score_current", { score: curScore.toFixed(1) });
 
     $("btn-apply-opt").hidden = !(opt.has_changes && !st.mono_active);
 
@@ -596,7 +598,7 @@
     const exps = (opt.explanations || []).slice(0, 5);
     expList.innerHTML = exps.length
       ? exps.map((line) => `<li>${escapeHtml(line)}</li>`).join("")
-      : `<li>Voeg items toe om synergieën te zien.</li>`;
+      : `<li>${escapeHtml(t("ov.explanations_empty"))}</li>`;
 
     const stashItems = boardMode === "opt" ? opt.recommended_stash || [] : st.stash || [];
     const stashBlock = $("stash-block");
@@ -625,10 +627,10 @@
       $("skills-chips").innerHTML = skills
         .map((sk) => {
           const resolved = sk.resolved !== false;
-          const label = resolved ? sk.title : "Onbekende skill";
+          const label = resolved ? sk.title : t("common.unknown_skill");
           const tip = resolved
             ? ((sk.tooltips && sk.tooltips.length) ? sk.tooltips.join(" | ") : sk.title)
-            : (sk.instance_id || sk.title || "Onbekende skill");
+            : (sk.instance_id || sk.title || t("common.unknown_skill"));
           return `<span class="chip" title="${escapeHtml(tip)}">${escapeHtml(label)}</span>`;
         })
         .join("");
@@ -661,20 +663,20 @@
       ? ["", ...ENCHANTMENTS.slice(1).filter((e) => avail.includes(e) || cur === e)]
       : ENCHANTMENTS;
     $("ench-editor-select").innerHTML = opts
-      .map((e) => `<option value="${escapeHtml(e)}" ${cur === e ? "selected" : ""}>${e || "Geen enchant"}</option>`)
+      .map((e) => `<option value="${escapeHtml(e)}" ${cur === e ? "selected" : ""}>${e || escapeHtml(t("common.no_enchant"))}</option>`)
       .join("");
   }
 
   function renderBuilds(data) {
     const st = data.state || {};
     $("builds-hero-label").textContent = st.hero
-      ? `Meta builds voor ${st.hero}`
-      : "Live 10-win meta builds";
+      ? t("ov.builds_for_hero", { hero: st.hero })
+      : t("ov.builds_default");
 
     const builds = (data.matched_builds || []).slice(0, 6);
     const list = $("builds-list");
     if (!builds.length) {
-      list.innerHTML = `<div class="empty-box">Geen meta builds geladen. Klik op Vernieuw.</div>`;
+      list.innerHTML = `<div class="empty-box">${escapeHtml(t("ov.builds_empty"))}</div>`;
       return;
     }
 
@@ -683,7 +685,7 @@
         const matched = (b.matched || []).slice(0, 4).map((m) => m.title);
         const missing = (b.missing || []).slice(0, 4).map((m) => m.title);
         const buildUrl = (b.url || "").trim();
-        const titleTxt = escapeHtml(b.title || b.archetype || "Build");
+        const titleTxt = escapeHtml(b.title || b.archetype || t("common.build"));
         const titleHtml = buildUrl
           ? `<a class="card-title build-title-link" href="${escapeHtml(buildUrl)}" data-open-url="${escapeHtml(buildUrl)}" target="_blank" rel="noopener">${titleTxt}</a>`
           : `<div class="card-title">${titleTxt}</div>`;
@@ -698,15 +700,15 @@
           <div class="score-row">
             <div class="bar-bg"><div class="bar-fill" style="width:${b.match_pct}%"></div></div>
           </div>
-          ${matched.length ? `<div class="build-matched">Heb: ${escapeHtml(matched.join(", "))}</div>` : ""}
+          ${matched.length ? `<div class="build-matched">${escapeHtml(t("ov.build_have", { items: matched.join(", ") }))}</div>` : ""}
           ${
             missing.length
-              ? `<div class="build-missing">Mist: ${escapeHtml(missing.join(", "))}</div>`
-              : `<div class="build-missing" style="color:var(--good)">Compleet!</div>`
+              ? `<div class="build-missing">${escapeHtml(t("ov.build_missing", { items: missing.join(", ") }))}</div>`
+              : `<div class="build-missing" style="color:var(--good)">${escapeHtml(t("ov.build_complete"))}</div>`
           }
           ${
             buildUrl
-              ? `<div class="build-foot"><a class="build-link" href="${escapeHtml(buildUrl)}" data-open-url="${escapeHtml(buildUrl)}" target="_blank" rel="noopener">Bekijk build ↗</a></div>`
+              ? `<div class="build-foot"><a class="build-link" href="${escapeHtml(buildUrl)}" data-open-url="${escapeHtml(buildUrl)}" target="_blank" rel="noopener">${escapeHtml(t("ov.build_view"))}</a></div>`
               : ""
           }
         </article>`;
@@ -715,7 +717,8 @@
   }
 
   function fmtNum(n) {
-    return Number(n || 0).toLocaleString("nl-NL");
+    const locale = window.I18n && window.I18n.getLanguage() === "en" ? "en-US" : "nl-NL";
+    return Number(n || 0).toLocaleString(locale);
   }
 
   function statPillsHtml(c) {
@@ -729,19 +732,19 @@
     if (c.haste > 0) out.push(`<span class="sp-pill sp-util">⚡ Haste ${c.haste}</span>`);
     if (c.slow > 0) out.push(`<span class="sp-pill sp-util">🕸️ Slow ${c.slow}</span>`);
     if (c.freeze > 0) out.push(`<span class="sp-pill sp-util">❄️ Freeze ${c.freeze}</span>`);
-    if (c.uses > 0) out.push(`<span class="sp-pill">${c.uses}x gebruikt</span>`);
+    if (c.uses > 0) out.push(`<span class="sp-pill">${escapeHtml(t("common.used_x", { count: c.uses }))}</span>`);
     return out.join("");
   }
 
-  function dmgMixBarHtml(t) {
-    const total = (t.damage || 0) + (t.burn || 0) + (t.poison || 0) + (t.sandstorm || 0);
+  function dmgMixBarHtml(totals) {
+    const total = (totals.damage || 0) + (totals.burn || 0) + (totals.poison || 0) + (totals.sandstorm || 0);
     if (total <= 0) return "";
     const pct = (v) => ((100 * (v || 0)) / total).toFixed(1);
-    return `<div class="dmg-mix-bar" title="Damage ${fmtNum(t.damage)} · Burn ${fmtNum(t.burn)} · Poison ${fmtNum(t.poison)} · Sandstorm ${fmtNum(t.sandstorm)}">
-      ${t.damage > 0 ? `<div class="dmg-seg-dmg" style="width:${pct(t.damage)}%"></div>` : ""}
-      ${t.burn > 0 ? `<div class="dmg-seg-burn" style="width:${pct(t.burn)}%"></div>` : ""}
-      ${t.poison > 0 ? `<div class="dmg-seg-poison" style="width:${pct(t.poison)}%"></div>` : ""}
-      ${t.sandstorm > 0 ? `<div class="dmg-seg-sand" style="width:${pct(t.sandstorm)}%"></div>` : ""}
+    return `<div class="dmg-mix-bar" title="Damage ${fmtNum(totals.damage)} · Burn ${fmtNum(totals.burn)} · Poison ${fmtNum(totals.poison)} · Sandstorm ${fmtNum(totals.sandstorm)}">
+      ${totals.damage > 0 ? `<div class="dmg-seg-dmg" style="width:${pct(totals.damage)}%"></div>` : ""}
+      ${totals.burn > 0 ? `<div class="dmg-seg-burn" style="width:${pct(totals.burn)}%"></div>` : ""}
+      ${totals.poison > 0 ? `<div class="dmg-seg-poison" style="width:${pct(totals.poison)}%"></div>` : ""}
+      ${totals.sandstorm > 0 ? `<div class="dmg-seg-sand" style="width:${pct(totals.sandstorm)}%"></div>` : ""}
     </div>`;
   }
 
@@ -791,7 +794,7 @@
         ? `<line x1="${sx(fight.sandstorm_s)}" y1="${padT}" x2="${sx(fight.sandstorm_s)}" y2="${H - padB}" stroke="#eab308" stroke-width="1" stroke-dasharray="3 3"/>`
         : "";
     return `<div class="battle-timeline-box">
-      <svg class="battle-svg" viewBox="0 0 ${W} ${H}" aria-label="HP en Shield timeline">
+      <svg class="battle-svg" viewBox="0 0 ${W} ${H}" aria-label="${escapeHtml(t("dash.combat_timeline_aria"))}">
         <line x1="${padL}" y1="${H - padB}" x2="${W - padR}" y2="${H - padB}" stroke="rgba(255,255,255,0.12)" stroke-width="1"/>
         ${sandLine}
         ${pShPath ? `<path d="${pShPath}" fill="none" stroke="#38bdf8" stroke-width="1.4" stroke-dasharray="3 2" opacity="0.85"/>` : ""}
@@ -802,9 +805,9 @@
         <text x="${W - padR}" y="${H - 4}" text-anchor="end" fill="#8e9cb2" font-size="9">${maxT.toFixed(1)}s</text>
       </svg>
       <div class="battle-legend">
-        <span>💚 Jij HP</span>
-        <span>❤️ Tegenstander HP</span>
-        <span>🛡️ Shield (gestippeld)</span>
+        <span>${escapeHtml(t("ov.battle_legend_you"))}</span>
+        <span>${escapeHtml(t("ov.battle_legend_opp"))}</span>
+        <span>${escapeHtml(t("ov.battle_legend_shield"))}</span>
       </div>
     </div>`;
   }
@@ -883,6 +886,7 @@
 
     const historyLen = (combat.history || []).length;
     const combatVersion = combat.version ?? historyLen;
+    const langTag = window.I18n ? window.I18n.getLanguage() : "nl";
     let battleKey = "";
     if (isCombatPhase && !latestMatchesRound) {
       const boardSig = (st.board || [])
@@ -892,9 +896,9 @@
         .map((sk) => sk.instance_id || sk.template_id || "")
         .join(",");
       const encTitleKey = (st.current_encounter && st.current_encounter.title) || "";
-      battleKey = `live|${st.phase}|${st.day || 1}|${st.hour || 0}|${st.hero || ""}|${st.health ?? ""}|${st.health_max ?? ""}|${encTitleKey}|${boardSig}|${skillSig}`;
+      battleKey = `live|${langTag}|${st.phase}|${st.day || 1}|${st.hour || 0}|${st.hero || ""}|${st.health ?? ""}|${st.health_max ?? ""}|${encTitleKey}|${boardSig}|${skillSig}`;
     } else {
-      battleKey = `post|${combatVersion}|${historyLen}|${latestId}|${isCombatPhase ? 1 : 0}|${latestMatchesRound ? 1 : 0}|${st.hero || ""}`;
+      battleKey = `post|${langTag}|${combatVersion}|${historyLen}|${latestId}|${isCombatPhase ? 1 : 0}|${latestMatchesRound ? 1 : 0}|${st.hero || ""}`;
     }
     if (battleKey === lastBattleRenderKey) return;
     lastBattleRenderKey = battleKey;
@@ -902,21 +906,21 @@
     if (isCombatPhase && !latestMatchesRound) {
       const encTitle =
         (st.current_encounter && st.current_encounter.title) ||
-        (st.phase === "PVPCombatState" ? "PvP Tegenstander" : "Gevecht");
+        (st.phase === "PVPCombatState" ? t("ov.battle_pvp_opp") : t("ov.battle_combat"));
       const boardItems = st.board || [];
       const skillItems = st.skills || [];
       let html = `
         <div class="stats-banner">
           <div>
             <div class="stats-banner-title">⚔️ ${escapeHtml(encTitle)}</div>
-            <div class="stats-banner-sub">Dag ${st.day || 1}${st.hour ? ` · u${st.hour}` : ""} · ${st.hero || "Hero"}${st.health ? ` · ❤️ ${st.health}/${st.health_max || st.health}` : ""}</div>
+            <div class="stats-banner-sub">${escapeHtml(t("common.day", { day: st.day || 1 }))}${st.hour ? ` · ${escapeHtml(t("common.hour_short", { hour: st.hour }))}` : ""} · ${escapeHtml(st.hero || t("common.hero"))}${st.health ? ` · ❤️ ${st.health}/${st.health_max || st.health}` : ""}</div>
           </div>
-          <span class="battle-live-pill">● LIVE</span>
+          <span class="battle-live-pill">● ${escapeHtml(t("common.live"))}</span>
         </div>
-        <div class="empty-box">Combat-simulatie wordt verwerkt... Live damage, burn, heal &amp; tegenstander-kaarten verschijnen zo.</div>
+        <div class="empty-box">${escapeHtml(t("ov.battle_sim_processing"))}</div>
       `;
       if (boardItems.length) {
-        html += `<div class="section-sep">Jouw actieve bord (${boardItems.length})</div>`;
+        html += `<div class="section-sep">${escapeHtml(t("ov.battle_your_board", { count: boardItems.length }))}</div>`;
         html += boardItems
           .map((it) => `<div class="stat-card-row">
             <div class="stat-card-top">
@@ -930,7 +934,7 @@
           .join("");
       }
       if (skillItems.length) {
-        html += `<div class="section-sep">Jouw skills (${skillItems.length})</div>`;
+        html += `<div class="section-sep">${escapeHtml(t("ov.battle_your_skills", { count: skillItems.length }))}</div>`;
         html += skillItems
           .map((sk) => `<div class="stat-card-row">
             <div class="stat-card-top">
@@ -947,7 +951,7 @@
     }
 
     if (!latest) {
-      box.innerHTML = `<div class="empty-box">Nog geen actieve battle.<br>Zodra een PvP- of PvE-gevecht start verschijnen hier beide kanten, HP-verloop, en live stats.</div>`;
+      box.innerHTML = `<div class="empty-box">${t("ov.battle_empty_html")}</div>`;
       return;
     }
 
@@ -960,45 +964,45 @@
         ? ` · 🌪️ ${latest.sandstorm_s}s`
         : "";
     const statusPill = isCombatPhase
-      ? `<span class="battle-live-pill">● LIVE</span>`
-      : `<span class="battle-live-pill idle">${latest.won ? "🏆 WINST" : "💀 VERLIES"}</span>`;
+      ? `<span class="battle-live-pill">● ${escapeHtml(t("common.live"))}</span>`
+      : `<span class="battle-live-pill idle">${latest.won ? `🏆 ${escapeHtml(t("common.win_upper"))}` : `💀 ${escapeHtml(t("common.loss_upper"))}`}</span>`;
     const pHpSub = lastPt && lastPt.p_hp !== null && lastPt.p_hp !== undefined
-      ? `Eind-HP ${fmtNum(lastPt.p_hp)}/${fmtNum(latest.player_health_max || 0)}`
-      : `Max HP ${fmtNum(latest.player_health_max || 0)}`;
+      ? t("ov.battle_end_hp", { hp: fmtNum(lastPt.p_hp), max: fmtNum(latest.player_health_max || 0) })
+      : t("ov.battle_max_hp", { max: fmtNum(latest.player_health_max || 0) });
     const oHpSub = lastPt && lastPt.o_hp !== null && lastPt.o_hp !== undefined
-      ? `Eind-HP ${fmtNum(lastPt.o_hp)}/${fmtNum(latest.opponent_health_max || 0)}`
-      : `Max HP ${fmtNum(latest.opponent_health_max || 0)}`;
+      ? t("ov.battle_end_hp", { hp: fmtNum(lastPt.o_hp), max: fmtNum(latest.opponent_health_max || 0) })
+      : t("ov.battle_max_hp", { max: fmtNum(latest.opponent_health_max || 0) });
 
     const html = `
       <div class="stats-banner ${latest.won ? "won" : "lost"}">
         <div>
-          <div class="stats-banner-title">⚔️ vs ${escapeHtml(latest.opponent_name || "Tegenstander")}</div>
-          <div class="stats-banner-sub">Dag ${latest.day || 1}${latest.hour ? ` · u${latest.hour}` : ""} · ${escapeHtml(latest.combat_type || "PVE")} · ⏱️ ${latest.duration_s || 0}s${sandTxt}</div>
+          <div class="stats-banner-title">⚔️ vs ${escapeHtml(latest.opponent_name || t("common.opponent"))}</div>
+          <div class="stats-banner-sub">${escapeHtml(t("common.day", { day: latest.day || 1 }))}${latest.hour ? ` · ${escapeHtml(t("common.hour_short", { hour: latest.hour }))}` : ""} · ${escapeHtml(latest.combat_type || "PVE")} · ⏱️ ${latest.duration_s || 0}s${sandTxt}</div>
         </div>
         ${statusPill}
       </div>
 
       <div class="battle-vs-card">
         <div class="battle-vs-head">
-          <span>Jij (${escapeHtml(latest.player_hero || st.hero || "Jij")}) · ${pHpSub}</span>
-          <span>${escapeHtml(latest.opponent_hero || "Tegenstander")} · ${oHpSub}</span>
+          <span>${escapeHtml(t("common.you"))} (${escapeHtml(latest.player_hero || st.hero || t("common.you"))}) · ${escapeHtml(pHpSub)}</span>
+          <span>${escapeHtml(latest.opponent_hero || t("common.opponent"))} · ${escapeHtml(oHpSub)}</span>
         </div>
-        ${h2hRowHtml("Totale Damage", p.total_damage, o.total_damage, `${fmtNum(p.total_damage)} (${p.dps || 0}/s)`, `${fmtNum(o.total_damage)} (${o.dps || 0}/s)`)}
-        ${h2hRowHtml("Direct / Burn / Poison", (p.damage || 0) + (p.burn || 0) + (p.poison || 0), (o.damage || 0) + (o.burn || 0) + (o.poison || 0), `${fmtNum(p.damage)} / 🔥${fmtNum(p.burn)} / ☠️${fmtNum(p.poison)}`, `${fmtNum(o.damage)} / 🔥${fmtNum(o.burn)} / ☠️${fmtNum(o.poison)}`)}
-        ${h2hRowHtml("Heal+Regen & Shield", (p.total_heal || 0) + (p.shield || 0), (o.total_heal || 0) + (o.shield || 0), `💚${fmtNum(p.total_heal)} · 🛡️${fmtNum(p.shield)}`, `💚${fmtNum(o.total_heal)} · 🛡️${fmtNum(o.shield)}`)}
-        ${h2hRowHtml("Crits & Tempo", (p.crits || 0) + (p.haste || 0) + (p.slow || 0), (o.crits || 0) + (o.haste || 0) + (o.slow || 0), `${p.crits || 0} crit · ⚡${p.haste || 0} · 🕸️${p.slow || 0}`, `${o.crits || 0} crit · ⚡${o.haste || 0} · 🕸️${o.slow || 0}`)}
+        ${h2hRowHtml(t("ov.battle_h2h_total_dmg"), p.total_damage, o.total_damage, `${fmtNum(p.total_damage)} (${p.dps || 0}/s)`, `${fmtNum(o.total_damage)} (${o.dps || 0}/s)`)}
+        ${h2hRowHtml(t("ov.battle_h2h_direct_burn_psn"), (p.damage || 0) + (p.burn || 0) + (p.poison || 0), (o.damage || 0) + (o.burn || 0) + (o.poison || 0), `${fmtNum(p.damage)} / 🔥${fmtNum(p.burn)} / ☠️${fmtNum(p.poison)}`, `${fmtNum(o.damage)} / 🔥${fmtNum(o.burn)} / ☠️${fmtNum(o.poison)}`)}
+        ${h2hRowHtml(t("ov.battle_h2h_heal_shield"), (p.total_heal || 0) + (p.shield || 0), (o.total_heal || 0) + (o.shield || 0), `💚${fmtNum(p.total_heal)} · 🛡️${fmtNum(p.shield)}`, `💚${fmtNum(o.total_heal)} · 🛡️${fmtNum(o.shield)}`)}
+        ${h2hRowHtml(t("ov.battle_h2h_crits_tempo"), (p.crits || 0) + (p.haste || 0) + (p.slow || 0), (o.crits || 0) + (o.haste || 0) + (o.slow || 0), `${p.crits || 0} crit · ⚡${p.haste || 0} · 🕸️${p.slow || 0}`, `${o.crits || 0} crit · ⚡${o.haste || 0} · 🕸️${o.slow || 0}`)}
       </div>
 
       ${renderBattleTimelineSvg(latest)}
 
       <div class="battle-side-hdr">
-        <span class="section-sep">Tegenstander Kaarten &amp; Skills (${(latest.opponent_cards || []).length})</span>
-        <button type="button" class="btn-mini" data-open-combat-log="1" title="Open gedetailleerde log op de website">↗ Log</button>
+        <span class="section-sep">${escapeHtml(t("ov.battle_opp_cards", { count: (latest.opponent_cards || []).length }))}</span>
+        <button type="button" class="btn-mini" data-open-combat-log="1" title="${escapeHtml(t("ov.btn_open_log_title"))}">${escapeHtml(t("ov.btn_open_log"))}</button>
       </div>
-      ${renderBattleSideCards(latest.opponent_cards, "Geen actieve tegenstander-kaarten geregistreerd.")}
+      ${renderBattleSideCards(latest.opponent_cards, t("ov.battle_opp_cards_empty"))}
 
-      <div class="section-sep">Jouw Kaarten &amp; Skills (${(latest.player_cards || []).length})</div>
-      ${renderBattleSideCards(latest.player_cards, "Geen actieve speler-kaarten geregistreerd.")}
+      <div class="section-sep">${escapeHtml(t("ov.battle_player_cards", { count: (latest.player_cards || []).length }))}</div>
+      ${renderBattleSideCards(latest.player_cards, t("ov.battle_player_cards_empty"))}
     `;
 
     box.innerHTML = html;
@@ -1022,18 +1026,19 @@
 
     $("stats-summary-pill").textContent = history.length
       ? `${ms.wins || 0}-${ms.losses || 0} (${ms.win_rate_pct || 0}%)`
-      : "0 gevechten";
+      : t("ov.fights_count_zero");
 
     const box = $("stats-content");
-    const statsKey = `${statsMode}|${combat.version ?? history.length}|${history.length}|${latest ? latest.id || "" : ""}|${isCombatPhase ? 1 : 0}`;
+    const langTag = window.I18n ? window.I18n.getLanguage() : "nl";
+    const statsKey = `${statsMode}|${langTag}|${combat.version ?? history.length}|${history.length}|${latest ? latest.id || "" : ""}|${isCombatPhase ? 1 : 0}`;
     if (statsKey === lastStatsRenderKey) return;
     lastStatsRenderKey = statsKey;
 
     if (!history.length) {
       box.innerHTML = `<div class="empty-box">
         ${isCombatPhase
-          ? "⚔️ Gevecht is bezig — statistieken verschijnen zodra de combat-simulatie binnenkomt."
-          : "Nog geen gevechtsstatistieken in deze run.<br>Zodra een gevecht begint verschijnen hier damage, burn, poison, heal, shield en DPS."}
+          ? escapeHtml(t("ov.stats_empty_live"))
+          : t("ov.stats_empty_idle_html")}
       </div>`;
       return;
     }
@@ -1048,15 +1053,15 @@
       let html = `
         <div class="stats-banner ${latest.won ? "won" : "lost"}">
           <div>
-            <div class="stats-banner-title">${latest.won ? "🏆 Winst" : "💀 Verlies"} vs ${escapeHtml(latest.opponent_name || "Tegenstander")}</div>
-            <div class="stats-banner-sub">Dag ${latest.day || 1} · ${escapeHtml(latest.combat_type || "PVE")} · ⏱️ ${latest.duration_s || 0}s · ${p.dps || 0} DPS${sandTxt}</div>
+            <div class="stats-banner-title">${latest.won ? `🏆 ${escapeHtml(t("common.win"))}` : `💀 ${escapeHtml(t("common.loss"))}`} vs ${escapeHtml(latest.opponent_name || t("common.opponent"))}</div>
+            <div class="stats-banner-sub">${escapeHtml(t("common.day", { day: latest.day || 1 }))} · ${escapeHtml(latest.combat_type || "PVE")} · ⏱️ ${latest.duration_s || 0}s · ${p.dps || 0} DPS${sandTxt}</div>
           </div>
           <span class="verdict-pill ${latest.won ? "verdict-best" : "verdict-skip"}">${latest.won ? "WIN" : "LOSS"}</span>
         </div>
 
         <div class="stats-kpi-grid">
           <div class="stat-tile" style="--stat-color:#ef4444">
-            <div class="stat-tile-lbl">Totale Damage</div>
+            <div class="stat-tile-lbl">${escapeHtml(t("dash.kpi_total_dmg"))}</div>
             <div class="stat-tile-val">${fmtNum(p.total_damage)}</div>
             <div class="stat-tile-sub">Direct ${fmtNum(p.damage)} · ${p.dps || 0}/s</div>
           </div>
@@ -1073,7 +1078,7 @@
           <div class="stat-tile" style="--stat-color:#38bdf8">
             <div class="stat-tile-lbl">Shield</div>
             <div class="stat-tile-val">${fmtNum(p.shield)}</div>
-            <div class="stat-tile-sub">Opgevangen: ${fmtNum(p.shield_absorbed)}</div>
+            <div class="stat-tile-sub">${escapeHtml(t("dash.kpi_absorbed", { val: fmtNum(p.shield_absorbed) }))}</div>
           </div>
           <div class="stat-tile" style="--stat-color:#eab308">
             <div class="stat-tile-lbl">Crits / Uses</div>
@@ -1081,7 +1086,7 @@
             <div class="stat-tile-sub">Haste ${fmtNum(p.haste)} · Slow ${fmtNum(p.slow)}</div>
           </div>
           <div class="stat-tile" style="--stat-color:#a855f7">
-            <div class="stat-tile-lbl">Tegenstander</div>
+            <div class="stat-tile-lbl">${escapeHtml(t("common.opponent"))}</div>
             <div class="stat-tile-val">${fmtNum(o.total_damage)}</div>
             <div class="stat-tile-sub">Heal ${fmtNum(o.total_heal)} · Sh ${fmtNum(o.shield)}</div>
           </div>
@@ -1090,7 +1095,7 @@
       `;
 
       if (cards.length) {
-        html += `<div class="section-sep">Impact per kaart &amp; skill</div>`;
+        html += `<div class="section-sep">${escapeHtml(t("ov.stats_impact_heading"))}</div>`;
         html += cards
           .map((c) => {
             const pctBar = Math.round((100 * (c.impact || 0)) / maxImpact);
@@ -1117,7 +1122,7 @@
       }
 
       html += `<div class="opp-summary-row">
-        <span><strong>Tegenstander (${escapeHtml(latest.opponent_name || "-")}):</strong> ${fmtNum(o.total_damage)} dmg (${o.dps || 0}/s)</span>
+        <span><strong>${escapeHtml(t("common.opponent"))} (${escapeHtml(latest.opponent_name || "-")}):</strong> ${fmtNum(o.total_damage)} dmg (${o.dps || 0}/s)</span>
         <span>🔥 ${fmtNum(o.burn)} · ☠️ ${fmtNum(o.poison)} · 💚 ${fmtNum(o.total_heal)} · 🛡️ ${fmtNum(o.shield)}</span>
       </div>`;
 
@@ -1131,17 +1136,17 @@
     let html = `
       <div class="stats-banner ${ms.win_rate_pct >= 50 ? "won" : "lost"}">
         <div>
-          <div class="stats-banner-title">Run Totaal (${ms.fights || 0} gevechten)</div>
-          <div class="stats-banner-sub">PvP ${ms.pvp_wins || 0}-${ms.pvp_losses || 0} · PvE ${ms.pve_wins || 0}-${ms.pve_losses || 0} · Gem. ${ms.avg_dps || 0} DPS</div>
+          <div class="stats-banner-title">${escapeHtml(t("ov.stats_run_total", { count: ms.fights || 0 }))}</div>
+          <div class="stats-banner-sub">${escapeHtml(t("ov.stats_run_sub", { pvp_w: ms.pvp_wins || 0, pvp_l: ms.pvp_losses || 0, pve_w: ms.pve_wins || 0, pve_l: ms.pve_losses || 0, avg_dps: ms.avg_dps || 0 }))}</div>
         </div>
         <span class="verdict-pill ${ms.win_rate_pct >= 50 ? "verdict-best" : "verdict-skip"}">${ms.win_rate_pct || 0}% WR</span>
       </div>
 
       <div class="stats-kpi-grid">
         <div class="stat-tile" style="--stat-color:#ef4444">
-          <div class="stat-tile-lbl">Totale Damage</div>
+          <div class="stat-tile-lbl">${escapeHtml(t("dash.kpi_total_dmg"))}</div>
           <div class="stat-tile-val">${fmtNum(ms.total_damage)}</div>
-          <div class="stat-tile-sub">Pieke DPS: ${ms.best_dps || 0}/s</div>
+          <div class="stat-tile-sub">${escapeHtml(t("ov.stats_peak_dps", { dps: ms.best_dps || 0 }))}</div>
         </div>
         <div class="stat-tile" style="--stat-color:#f97316">
           <div class="stat-tile-lbl">Burn + Poison</div>
@@ -1158,7 +1163,7 @@
     `;
 
     if (topCards.length) {
-      html += `<div class="section-sep">Top MVP Kaarten (hele run)</div>`;
+      html += `<div class="section-sep">${escapeHtml(t("ov.stats_top_mvp"))}</div>`;
       html += topCards
         .map((c) => {
           const pctBar = Math.round((100 * (c.impact || 0)) / maxCardImpact);
@@ -1182,7 +1187,7 @@
         .join("");
     }
 
-    html += `<div class="section-sep">Recente gevechten</div>`;
+    html += `<div class="section-sep">${escapeHtml(t("ov.stats_recent_fights"))}</div>`;
     html += history
       .slice()
       .reverse()
@@ -1190,7 +1195,7 @@
       .map((f) => {
         const pt = f.player_totals || {};
         return `<div class="fight-mini-row">
-          <span>${f.won ? "🏆" : "💀"} Dag ${f.day} · ${escapeHtml(f.opponent_name || "")}</span>
+          <span>${f.won ? "🏆" : "💀"} ${escapeHtml(t("common.day", { day: f.day }))} · ${escapeHtml(f.opponent_name || "")}</span>
           <span style="color:var(--muted);font-variant-numeric:tabular-nums">${fmtNum(pt.total_damage)} dmg · ${f.duration_s}s</span>
         </div>`;
       })
@@ -1550,6 +1555,7 @@
     }
 
     if (window.I18n) {
+      window.I18n.applyDom();
       renderLanguageButton(window.I18n.getLanguage());
       window.I18n.onChange((lang) => {
         renderLanguageButton(lang);

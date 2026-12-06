@@ -1,5 +1,7 @@
 # Bazaar Helper
 
+*[English version](README.en.md)*
+
 Lokale companion app voor **The Bazaar** met een always-on-top **in-game overlay** én een uitgebreid **2e-scherm dashboard**:
 
 - **Direct Memory Capture (Frida/Mono):** Leest live het spelgeheugen uit voor je Hero, dag/uur, goud, HP, prestige, PvP-stand, vrije slots, exacte bord/stash-volgorde, skills, reroll-kosten en aangeboden shop-/skill-/eventkeuzes — zonder hotkeys of OCR.

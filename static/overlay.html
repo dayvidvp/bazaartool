@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>Bazaar Helper Overlay</title>
+  <title data-i18n="ov.page_title">Bazaar Helper Overlay</title>
   <link rel="stylesheet" href="/static/overlay.css?v=7">
 </head>
 <body>
@@ -12,16 +12,16 @@
     <header id="drag-header" class="header" data-drag-header="true">
       <div class="header-top">
         <div class="brand-row">
-          <span class="brand-dot" id="status-dot" title="Verbindingsstatus"></span>
+          <span class="brand-dot" id="status-dot" title="Verbindingsstatus" data-i18n-title="ov.status_dot_title"></span>
           <span class="hero-name" id="hero-name">Bazaar Helper</span>
-          <span id="capture-pill" class="pill pill-info">Laden...</span>
+          <span id="capture-pill" class="pill pill-info" data-i18n="common.loading">Laden...</span>
         </div>
         <div class="header-actions" data-no-drag="true">
-          <button type="button" id="btn-lang" class="icon-btn lang-btn" title="Wissel taal (NL / EN)" aria-label="Wissel taal (NL / EN)">NL</button>
-          <button type="button" id="btn-scan" class="icon-btn" title="Scan scherm (F8)">📷</button>
-          <button type="button" id="btn-dashboard" class="icon-btn" title="Open volledig 2e-scherm dashboard">↗</button>
-          <button type="button" id="btn-collapse" class="icon-btn" title="Inklappen / Uitklappen">▾</button>
-          <button type="button" id="btn-quit" class="icon-btn icon-btn-danger" title="Sluit Bazaar Helper">×</button>
+          <button type="button" id="btn-lang" class="icon-btn lang-btn" title="Wissel taal (NL / EN)" data-i18n-title="lang.switch_title" aria-label="Wissel taal (NL / EN)" data-i18n-aria-label="lang.switch_title">NL</button>
+          <button type="button" id="btn-scan" class="icon-btn" title="Scan scherm (F8)" data-i18n-title="ov.btn_scan_title">📷</button>
+          <button type="button" id="btn-dashboard" class="icon-btn" title="Open volledig 2e-scherm dashboard" data-i18n-title="ov.btn_dashboard_title">↗</button>
+          <button type="button" id="btn-collapse" class="icon-btn" title="Inklappen / Uitklappen" data-i18n-title="ov.btn_collapse_title">▾</button>
+          <button type="button" id="btn-quit" class="icon-btn icon-btn-danger" title="Sluit Bazaar Helper" data-i18n-title="ov.btn_quit_title">×</button>
         </div>
       </div>
 
@@ -35,8 +35,8 @@
       </div>
     </header>
 
-    <div class="tabs" id="tabs-bar" role="tablist" focusgroup="tablist nomemory" aria-label="Overlay secties">
-      <button type="button" role="tab" class="tab active" id="tab-choices" data-tab="choices" aria-selected="true" focusgroupstart aria-label="Keuze-advies" title="Keuze-advies">
+    <div class="tabs" id="tabs-bar" role="tablist" focusgroup="tablist nomemory" aria-label="Overlay secties" data-i18n-aria-label="ov.tabs_aria">
+      <button type="button" role="tab" class="tab active" id="tab-choices" data-tab="choices" aria-selected="true" focusgroupstart aria-label="Keuze-advies" data-i18n-aria-label="ov.tab_choices" title="Keuze-advies" data-i18n-title="ov.tab_choices">
         <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="9"/>
           <circle cx="12" cy="12" r="4.5"/>
@@ -44,7 +44,7 @@
         </svg>
         <span class="tab-badge" id="choices-badge" hidden>0</span>
       </button>
-      <button type="button" role="tab" class="tab" id="tab-battle" data-tab="battle" aria-selected="false" aria-label="Huidige battle" title="Huidige battle">
+      <button type="button" role="tab" class="tab" id="tab-battle" data-tab="battle" aria-selected="false" aria-label="Huidige battle" data-i18n-aria-label="ov.tab_battle" title="Huidige battle" data-i18n-title="ov.tab_battle">
         <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M14.5 17.5 3 6V3h3l11.5 11.5"/>
           <path d="m13 19 6-6"/>
@@ -55,7 +55,7 @@
         </svg>
         <span class="tab-badge tab-badge-live" id="battle-badge" hidden>●</span>
       </button>
-      <button type="button" role="tab" class="tab" id="tab-board" data-tab="board" aria-selected="false" aria-label="10-slots bord" title="10-slots bord">
+      <button type="button" role="tab" class="tab" id="tab-board" data-tab="board" aria-selected="false" aria-label="10-slots bord" data-i18n-aria-label="ov.tab_board" title="10-slots bord" data-i18n-title="ov.tab_board">
         <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="4" width="7.5" height="7" rx="1.5"/>
           <rect x="13.5" y="4" width="7.5" height="7" rx="1.5"/>
@@ -64,7 +64,7 @@
         </svg>
         <span class="tab-badge" id="board-badge" hidden>!</span>
       </button>
-      <button type="button" role="tab" class="tab" id="tab-builds" data-tab="builds" aria-selected="false" aria-label="Meta builds" title="Meta builds">
+      <button type="button" role="tab" class="tab" id="tab-builds" data-tab="builds" aria-selected="false" aria-label="Meta builds" data-i18n-aria-label="ov.tab_builds" title="Meta builds" data-i18n-title="ov.tab_builds">
         <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M6 9H4.5a2.5 2.5 0 0 1 0-5H6"/>
           <path d="M18 9h1.5a2.5 2.5 0 0 0 0-5H18"/>
@@ -74,7 +74,7 @@
           <path d="M18 2H6v7a6 6 0 0 0 12 0V2Z"/>
         </svg>
       </button>
-      <button type="button" role="tab" class="tab" id="tab-stats" data-tab="stats" aria-selected="false" aria-label="Match statistieken" title="Match statistieken">
+      <button type="button" role="tab" class="tab" id="tab-stats" data-tab="stats" aria-selected="false" aria-label="Match statistieken" data-i18n-aria-label="ov.tab_stats" title="Match statistieken" data-i18n-title="ov.tab_stats">
         <svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M3 3v18h18"/>
           <rect x="7" y="12" width="3" height="6" rx="0.7"/>
@@ -89,16 +89,16 @@
       <!-- TAB 1: KEUZE-ADVISEUR -->
       <section class="tab-pane active" id="pane-choices" role="tabpanel" aria-labelledby="tab-choices" tabindex="0">
         <div class="choice-bar">
-          <div id="choice-context-label" class="context-label">Wachten op winkel, skill of event...</div>
+          <div id="choice-context-label" class="context-label" data-i18n="ov.choices_waiting">Wachten op winkel, skill of event...</div>
           <span id="reroll-chip" class="reroll-chip" hidden></span>
         </div>
 
         <div class="search-row">
           <div class="autocomplete-wrap">
-            <input type="search" id="offer-search" placeholder="+ Zoek item, skill of shop..." autocomplete="off">
+            <input type="search" id="offer-search" placeholder="+ Zoek item, skill of shop..." data-i18n-placeholder="dash.offer_search_placeholder" autocomplete="off">
             <ul id="offer-suggestions" class="suggestions-list" hidden></ul>
           </div>
-          <button type="button" id="btn-clear-offers" class="btn-mini" title="Wis aanbod (F10)">Wis</button>
+          <button type="button" id="btn-clear-offers" class="btn-mini" title="Wis aanbod (F10)" data-i18n="ov.btn_clear" data-i18n-title="ov.btn_clear_title">Wis</button>
         </div>
 
         <div id="choices-list" class="stack"></div>
@@ -113,35 +113,35 @@
       <section class="tab-pane" id="pane-board" role="tabpanel" aria-labelledby="tab-board" hidden>
         <div class="board-toolbar">
           <div class="seg-group">
-            <button type="button" id="btn-mode-opt" class="seg-btn active">Beste</button>
-            <button type="button" id="btn-mode-cur" class="seg-btn">Huidig</button>
+            <button type="button" id="btn-mode-opt" class="seg-btn active" data-i18n="ov.btn_mode_opt">Beste</button>
+            <button type="button" id="btn-mode-cur" class="seg-btn" data-i18n="ov.btn_mode_cur">Huidig</button>
           </div>
-          <span class="score-pill" id="board-score-pill">Score: 0</span>
-          <button type="button" id="btn-apply-opt" class="btn-mini btn-accent" hidden>✓ Toepassen</button>
+          <span class="score-pill" id="board-score-pill" data-i18n="ov.score_init">Score: 0</span>
+          <button type="button" id="btn-apply-opt" class="btn-mini btn-accent" hidden data-i18n="ov.btn_apply">✓ Toepassen</button>
         </div>
 
         <div id="swap-box" class="swap-box" hidden></div>
 
-        <div id="mini-board" class="mini-board" aria-label="10-slots bord"></div>
+        <div id="mini-board" class="mini-board" aria-label="10-slots bord" data-i18n-aria-label="dash.board_slots_aria"></div>
 
         <div id="ench-editor" class="ench-editor" hidden>
           <span id="ench-editor-title" class="ench-editor-title"></span>
-          <select id="ench-editor-select" aria-label="Kies enchantment"></select>
-          <button type="button" id="ench-editor-close" class="btn-mini" title="Sluiten">✕</button>
+          <select id="ench-editor-select" aria-label="Kies enchantment" data-i18n-aria-label="ov.ench_select_aria"></select>
+          <button type="button" id="ench-editor-close" class="btn-mini" title="Sluiten" data-i18n-title="common.close">✕</button>
         </div>
 
         <div class="sub-block">
-          <div class="sub-title">Plaatsings-uitleg</div>
+          <div class="sub-title" data-i18n="ov.explanations_title">Plaatsings-uitleg</div>
           <ul id="explanations-list" class="reasons-mini"></ul>
         </div>
 
         <div class="sub-block" id="stash-block" hidden>
-          <div class="sub-title">Stash (<span id="stash-count">0</span>)</div>
+          <div class="sub-title"><span data-i18n="ov.stash_title_prefix">Stash (</span><span id="stash-count">0</span>)</div>
           <div id="stash-chips" class="chips-wrap"></div>
         </div>
 
         <div class="sub-block" id="skills-block" hidden>
-          <div class="sub-title">Actieve Skills (<span id="skills-count">0</span>)</div>
+          <div class="sub-title"><span data-i18n="ov.skills_title_prefix">Actieve Skills (</span><span id="skills-count">0</span>)</div>
           <div id="skills-chips" class="chips-wrap"></div>
         </div>
       </section>
@@ -149,8 +149,8 @@
       <!-- TAB 4: META BUILDS -->
       <section class="tab-pane" id="pane-builds" role="tabpanel" aria-labelledby="tab-builds" hidden>
         <div class="builds-toolbar">
-          <span id="builds-hero-label" class="context-label">Live 10-win meta builds</span>
-          <button type="button" id="btn-refresh-builds" class="btn-mini">🔄 Vernieuw</button>
+          <span id="builds-hero-label" class="context-label" data-i18n="ov.builds_default">Live 10-win meta builds</span>
+          <button type="button" id="btn-refresh-builds" class="btn-mini" data-i18n="ov.btn_refresh">🔄 Vernieuw</button>
         </div>
         <div id="builds-list" class="stack"></div>
       </section>
@@ -159,21 +159,21 @@
       <section class="tab-pane" id="pane-stats" role="tabpanel" aria-labelledby="tab-stats" hidden>
         <div class="board-toolbar">
           <div class="seg-group">
-            <button type="button" id="btn-stats-latest" class="seg-btn active">Laatste</button>
-            <button type="button" id="btn-stats-run" class="seg-btn">Hele run</button>
+            <button type="button" id="btn-stats-latest" class="seg-btn active" data-i18n="ov.btn_stats_latest">Laatste</button>
+            <button type="button" id="btn-stats-run" class="seg-btn" data-i18n="ov.btn_stats_run">Hele run</button>
           </div>
-          <span class="score-pill" id="stats-summary-pill">0 gevechten</span>
-          <button type="button" id="btn-open-combat-log" class="btn-mini" title="Open gedetailleerde log op de website">↗ Log</button>
+          <span class="score-pill" id="stats-summary-pill" data-i18n="ov.fights_count_zero">0 gevechten</span>
+          <button type="button" id="btn-open-combat-log" class="btn-mini" title="Open gedetailleerde log op de website" data-i18n="ov.btn_open_log" data-i18n-title="ov.btn_open_log_title">↗ Log</button>
         </div>
         <div id="stats-content" class="stack"></div>
       </section>
     </main>
 
     <div id="board-card-tooltip" class="board-tooltip" popover="hint" role="tooltip"></div>
-    <div id="resize-grip" class="resize-grip" title="Sleep om formaat aan te passen"></div>
+    <div id="resize-grip" class="resize-grip" title="Sleep om formaat aan te passen" data-i18n-title="ov.resize_grip_title"></div>
   </div>
 
-  <script src="/static/i18n.js?v=1"></script>
-  <script src="/static/overlay.js?v=9"></script>
+  <script src="/static/i18n.js?v=2"></script>
+  <script src="/static/overlay.js?v=10"></script>
 </body>
 </html>
