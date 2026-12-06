@@ -1072,6 +1072,51 @@ def _observe_agent_line(msg: str) -> None:
         _emit_log("info", msg)
 
 
+MIN_GAME_AGE_S = 20.0
+"""Do not inject into a game process younger than this: Mono and the game
+assemblies are still loading, and early attaches failed and re-injected."""
+
+MONO_NOT_READY_RETRY_S = 5.0
+MAX_WORK_QUEUE = 2000
+
+
+def _process_age_seconds(pid: int) -> float | None:
+    """Seconds since the process started (Windows only); None if unknown."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return None
+        try:
+            creation = wintypes.FILETIME()
+            exit_t = wintypes.FILETIME()
+            kernel_t = wintypes.FILETIME()
+            user_t = wintypes.FILETIME()
+            ok = kernel32.GetProcessTimes(
+                handle,
+                ctypes.byref(creation),
+                ctypes.byref(exit_t),
+                ctypes.byref(kernel_t),
+                ctypes.byref(user_t),
+            )
+            if not ok:
+                return None
+            created_100ns = (creation.dwHighDateTime << 32) | creation.dwLowDateTime
+            # FILETIME epoch is 1601-01-01; convert to Unix epoch seconds.
+            created_unix = created_100ns / 10_000_000 - 11_644_473_600
+            return max(0.0, time.time() - created_unix)
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return None
+
+
 def _start_stdin_watchdog(stop_event: threading.Event) -> None:
     def _watch() -> None:
         try:
@@ -1105,7 +1150,10 @@ def run_worker(
         return 1
 
     stop_event = threading.Event()
-    work_queue: queue.Queue[tuple[str, Any]] = queue.Queue()
+    # Bounded: if the merger stalls, drop new agent messages instead of
+    # growing without limit.
+    work_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=MAX_WORK_QUEUE)
+    dropped_messages = [0]
     merger = SnapshotMerger()
 
     def _on_sig(_signum: int, _frame: Any) -> None:
@@ -1204,6 +1252,14 @@ def run_worker(
             stop_event.wait(2.0)
             continue
 
+        age = _process_age_seconds(pid)
+        if age is not None and age < MIN_GAME_AGE_S:
+            if not waiting_announced:
+                _emit_status("waiting_for_game", "Spel start op...")
+                waiting_announced = True
+            stop_event.wait(min(2.0, MIN_GAME_AGE_S - age + 0.1))
+            continue
+
         waiting_announced = False
         _emit_status("attaching", f"PID {pid}")
         session = None
@@ -1215,7 +1271,12 @@ def run_worker(
             detached_event.set()
 
         def _on_message(message: dict[str, Any], _data: Any) -> None:
-            work_queue.put(("message", message))
+            try:
+                work_queue.put_nowait(("message", message))
+            except queue.Full:
+                dropped_messages[0] += 1
+                if dropped_messages[0] in (1, 100) or dropped_messages[0] % 1000 == 0:
+                    _emit_log("warn", f"Merger loopt achter; {dropped_messages[0]} berichten overgeslagen")
 
         try:
             session = frida.attach(pid)
@@ -1227,11 +1288,19 @@ def run_worker(
             while not stop_event.is_set() and not detached_event.is_set():
                 detached_event.wait(0.5)
         except Exception as exc:
-            _emit_status("not_running", f"Attach mislukt: {exc}")
-            _emit_log("error", f"Attach op PID {pid} mislukt: {exc}")
-            if not wait:
-                return 1
-            stop_event.wait(3.0)
+            if "MONO_NOT_READY" in str(exc):
+                # Agent refused to load before touching Mono: harmless, retry later.
+                _emit_status("waiting_for_game", "Wacht tot het spel geladen is")
+                _emit_log("info", f"Mono nog niet klaar in PID {pid}: {exc}")
+                if not wait:
+                    return 1
+                stop_event.wait(MONO_NOT_READY_RETRY_S)
+            else:
+                _emit_status("not_running", f"Attach mislukt: {exc}")
+                _emit_log("error", f"Attach op PID {pid} mislukt: {exc}")
+                if not wait:
+                    return 1
+                stop_event.wait(10.0)
         finally:
             try:
                 if script is not None:
@@ -1243,7 +1312,10 @@ def run_worker(
                     session.detach()
             except Exception:
                 pass
-            work_queue.put(("reset", None))
+            try:
+                work_queue.put(("reset", None), timeout=1.0)
+            except queue.Full:
+                pass
 
         if not stop_event.is_set() and detached_event.is_set():
             _emit_status("waiting_for_game", "Spel afgesloten; wachten op herstart")
