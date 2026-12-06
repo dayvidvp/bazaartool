@@ -88,6 +88,18 @@
     return "verdict-skip";
   }
 
+  // HOME-167: gesimuleerde slaagkans bij een monster-encounter (groen/oranje/rood).
+  function winChanceChip(e, cls) {
+    if (e.win_rate === null || e.win_rate === undefined) return "";
+    const pct = Math.round(e.win_rate * 100);
+    const lo = Math.round((e.win_ci_low ?? e.win_rate) * 100);
+    const hi = Math.round((e.win_ci_high ?? e.win_rate) * 100);
+    const level = e.win_rate >= 0.7 ? "good" : e.win_rate >= 0.4 ? "mid" : "bad";
+    const runs = (e.win_sim && e.win_sim.runs) || 0;
+    const title = t("enc.win_chance_title", { pct, lo, hi, runs });
+    return `<span class="${cls} win-${level}" title="${escapeHtml(title)}">${escapeHtml(t("enc.win_chance", { pct }))}</span>`;
+  }
+
   function encounterKindLabel(e) {
     if (e.is_skill_vendor) return t("kind.skill_shop");
     if (e.is_shop) return t("kind.shop");
@@ -327,6 +339,7 @@
               <div class="bar-bg"><div class="bar-fill" style="width:${e.score}%"></div></div>
               <span class="score-txt">${e.score}</span>
             </div>
+            ${winChanceChip(e, "win-chip")}
             ${upgHint}
             ${showDesc ? `<div class="card-desc">${escapeHtml(desc)}</div>` : ""}
             ${reasons ? `<ul class="reasons-mini">${reasons}</ul>` : ""}

@@ -58,6 +58,8 @@
     "kind.shop": "Winkel",
     "kind.pedestal": "Pedestal",
     "kind.combat": "Gevecht",
+    "enc.win_chance": "Slaagkans ~{pct}%",
+    "enc.win_chance_title": "Gesimuleerde slaagkans: {pct}% (95%-interval {lo}–{hi}%, {runs} runs)",
     "kind.event_choice": "Event-keuze",
     "kind.event": "Event",
 
@@ -439,6 +441,8 @@
     "kind.shop": "Shop",
     "kind.pedestal": "Pedestal",
     "kind.combat": "Combat",
+    "enc.win_chance": "Win chance ~{pct}%",
+    "enc.win_chance_title": "Simulated win chance: {pct}% (95% interval {lo}–{hi}%, {runs} runs)",
     "kind.event_choice": "Event choice",
     "kind.event": "Event",
 
