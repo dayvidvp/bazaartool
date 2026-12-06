@@ -1,0 +1,56 @@
+# Changelog
+
+All notable changes to Bazaar Helper are documented in this file.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
+versions follow [Semantic Versioning](https://semver.org/). The version itself
+lives in `backend/version.py`; the build number is the short git commit hash.
+The Dutch version is `CHANGELOG.md`.
+
+## [0.6.0] - 2026-12-06
+
+### Added
+- Version and build number shown in the dashboard and overlay, with a "What's new" window showing this changelog (HOME-170).
+- Endpoint `GET /api/version` returning version, build and changelog (NL/EN).
+
+## [0.5.0] - 2026-12-06
+
+### Added
+- Dashboard, overlay and README fully bilingual (NL/EN), including an English README (HOME-164).
+- Backend texts bilingual: optimizer explanations and reasons, Direct Memory status, choice context, event log, OCR scan info and API error messages (HOME-163).
+- New field `verdict_level` (best/strong/situational/skip) next to the translated verdict (HOME-163).
+
+### Changed
+- The overlay automatically switches to the tab of the event: new choice to Choices, combat start to Battle, combat end to Stats; a manual tab click sticks until the next transition (HOME-168).
+
+## [0.4.0] - 2026-12-06
+
+### Added
+- Combat simulation engine (`combat_sim.py`) with Monte Carlo win rate, Wilson confidence interval, cooldowns, burn, poison, shield, heal, haste/slow/freeze and more (HOME-166).
+- Monster data (HP, items, skills) is loaded from `GameData.db` (HOME-165).
+- i18n foundation with language API and NL/EN language switcher (HOME-162).
+
+## [0.3.0] - 2026-12-06
+
+### Added
+- Transform advice for Mandala: the least valuable item is recommended as target (place it leftmost), shown in dashboard and overlay (HOME-159).
+
+## [0.2.0] - 2026-12-06
+
+### Added
+- Native launcher "Bazaar Helper.exe" (C#) with build script and icons.
+- App icon and AppUserModelID for the overlay, shared with the launcher.
+
+### Changed
+- Direct Memory only attaches to a freshly started game once Mono is loaded.
+
+### Fixed
+- The agent cleanly detaches its Mono thread on shutdown, so the game no longer crashes from a leftover agent.
+- A hanging OCR call no longer blocks the app (readline with timeout).
+
+## [0.1.0] - 2026-12-06
+
+### Added
+- First release: FastAPI backend, always-on-top overlay and browser dashboard.
+- Live game state via Direct Memory (Frida), with `Player.log` and OCR as fallback.
+- Choice advice for items, skills and encounters, board optimizer and meta builds from bazaar-builds.net.
+- Live combat statistics.

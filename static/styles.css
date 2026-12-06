@@ -1919,3 +1919,61 @@ details.fight-item > summary:hover {
   margin-top: 2px;
   line-height: 1.3;
 }
+
+/* --- Versie & "Wat is er nieuw" (HOME-170) --- */
+.whats-new-dialog {
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(80vh, 640px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+.whats-new-dialog[open] { display: flex; flex-direction: column; }
+.whats-new-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+.whats-new-dialog .wn-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 14px 0;
+}
+.whats-new-dialog h2 { margin: 0; font-size: 1rem; }
+.whats-new-dialog .wn-close {
+  border: 1px solid var(--border); border-radius: 5px;
+  background: var(--surface-alt); color: var(--text);
+  width: 26px; height: 24px; cursor: pointer; font-size: 14px; line-height: 1;
+}
+.whats-new-dialog .wn-close:hover { border-color: var(--accent); color: var(--accent); }
+.whats-new-dialog .wn-meta { margin: 4px 14px 8px; font-size: 0.78rem; color: var(--muted); }
+.whats-new-dialog .wn-body {
+  overflow-y: auto; padding: 0 14px 12px; border-top: 1px solid var(--border);
+}
+.whats-new-dialog h3 {
+  margin: 12px 0 4px; font-size: 0.92rem; color: var(--accent);
+  display: flex; align-items: baseline; gap: 8px;
+}
+.whats-new-dialog .wn-date { font-size: 0.75rem; font-weight: 400; color: var(--muted); }
+.whats-new-dialog .wn-current {
+  font-size: 0.68rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+  padding: 1px 6px; border-radius: 999px; background: var(--accent); color: var(--accent-text);
+}
+.whats-new-dialog h4 { margin: 6px 0 2px; font-size: 0.8rem; color: var(--muted); }
+.whats-new-dialog ul { margin: 0; padding-left: 18px; font-size: 0.82rem; line-height: 1.4; }
+.whats-new-dialog li { margin: 2px 0; }
+.whats-new-dialog code {
+  font-size: 0.9em; padding: 0 3px; border-radius: 3px; background: var(--surface-alt);
+}
+.whats-new-dialog .wn-empty { color: var(--muted); font-size: 0.82rem; }
+[data-whats-new] { position: relative; }
+[data-whats-new].has-news::after {
+  content: ""; position: absolute; top: -3px; right: -3px;
+  width: 7px; height: 7px; border-radius: 50%; background: var(--accent);
+}
+.version-badge {
+  margin-left: 6px; padding: 0 6px;
+  border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface-alt); color: var(--muted);
+  font: inherit; font-size: 0.72rem; line-height: 1.5; cursor: pointer;
+}
+.version-badge:hover { border-color: var(--accent); color: var(--accent); }
