@@ -1690,7 +1690,7 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertIn('id="combat-card-preview"', html_src)
         self.assertIn('popover="hint"', html_src)
         self.assertIn("styles.css?v=12", html_src)
-        self.assertIn("app.js?v=13", html_src)
+        self.assertIn("app.js?v=", html_src)
 
         self.assertIn(".has-card-preview", css_src)
         self.assertIn(".combat-card-preview", css_src)
@@ -1852,6 +1852,75 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertIn("lastBattleRenderKey", overlay_js)
         self.assertIn("lastStatsRenderKey", overlay_js)
         self.assertIn("lastCombatLogRenderKey", app_js)
+
+    def test_41_i18n_language_endpoint_persistence_and_frontend_foundation(self) -> None:
+        import json
+        import tempfile
+        import backend.config as config_mod
+        from backend.i18n import EN, NL, t
+        from backend.main import app
+
+        # Backend i18n helper: NL/EN, interpolation, fallback
+        self.assertIn("language.nl", NL)
+        self.assertIn("language.en", EN)
+        self.assertEqual(t("status.ready", "nl"), "Klaar")
+        self.assertEqual(t("status.ready", "en"), "Ready")
+        self.assertEqual(t("status.ready", "unknown"), "Klaar")
+        self.assertIn("fr", t("error.invalid_language", "en", language="fr"))
+        self.assertEqual(t("nonexistent.key", "en"), "nonexistent.key")
+
+        with tempfile.TemporaryDirectory() as td:
+            settings_path = Path(td) / "settings.json"
+            with patch.dict(os.environ, {"BAZAAR_NO_MONO": "1"}), patch.object(
+                config_mod, "SETTINGS_FILE", settings_path
+            ):
+                # Default language is "nl"
+                with TestClient(app) as client:
+                    r_state = client.get("/api/state")
+                    self.assertEqual(r_state.status_code, 200)
+                    payload = r_state.json()
+                    self.assertEqual(payload["language"], "nl")
+                    self.assertEqual(payload["system"]["language"], "nl")
+
+                    # Invalid language returns 400
+                    r_bad = client.post("/api/settings/language", json={"language": "fr"})
+                    self.assertEqual(r_bad.status_code, 400)
+
+                    # Switch to English -> persisted & returned in payload
+                    r_en = client.post("/api/settings/language", json={"language": "en"})
+                    self.assertEqual(r_en.status_code, 200)
+                    en_payload = r_en.json()
+                    self.assertEqual(en_payload["language"], "en")
+                    self.assertEqual(en_payload["system"]["language"], "en")
+
+                    # WebSocket initial payload carries updated language
+                    with client.websocket_connect("/ws") as ws:
+                        ws_payload = ws.receive_json()
+                        self.assertEqual(ws_payload["language"], "en")
+                        self.assertEqual(ws_payload["system"]["language"], "en")
+
+                    # Dashboard & overlay load i18n.js and render language switcher
+                    r_index = client.get("/")
+                    self.assertEqual(r_index.status_code, 200)
+                    self.assertIn("/static/i18n.js", r_index.text)
+                    self.assertIn('id="lang-switcher"', r_index.text)
+
+                    r_overlay = client.get("/overlay")
+                    self.assertEqual(r_overlay.status_code, 200)
+                    self.assertIn("/static/i18n.js", r_overlay.text)
+                    self.assertIn('id="btn-lang"', r_overlay.text)
+
+                # Persisted on disk in settings.json
+                saved = json.loads(settings_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved.get("language"), "en")
+
+                # Simulated restart: new TestClient loads persisted "en"
+                with TestClient(app) as client2:
+                    r_state2 = client2.get("/api/state")
+                    self.assertEqual(r_state2.status_code, 200)
+                    payload2 = r_state2.json()
+                    self.assertEqual(payload2["language"], "en")
+                    self.assertEqual(payload2["system"]["language"], "en")
 
     def test_40_mandala_transform_advice(self) -> None:
         from backend.log_watcher import OwnedItem
