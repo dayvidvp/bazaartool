@@ -260,14 +260,15 @@
 
     const renderUpgradeSectionHtml = () => {
       if (!upgAdvice.active) return "";
+      const isTransform = upgAdvice.mode === "transform";
       const headLabel = upgAdvice.label || "Upgrade een item";
       const trigTitle = upgAdvice.trigger_title ? `${escapeHtml(upgAdvice.trigger_title)} · ` : "";
-      let sec = `<div class="section-sep">⚒️ Upgrade-Advies: ${trigTitle}${escapeHtml(headLabel)}</div>`;
+      let sec = `<div class="section-sep">${isTransform ? "🔀 Transform-Advies" : "⚒️ Upgrade-Advies"}: ${trigTitle}${escapeHtml(headLabel)}</div>`;
       if (upgAdvice.is_leftmost) {
         sec += `<div class="upgrade-tip-banner">↔️ Sleep het gekozen item eerst meest links op je bord!</div>`;
       }
       if (!upgRecs.length) {
-        sec += `<div class="empty-box">Geen geschikt item in bezit gevonden voor deze upgrade.</div>`;
+        sec += `<div class="empty-box">Geen geschikt item in bezit gevonden voor deze ${isTransform ? "transform" : "upgrade"}.</div>`;
         return sec;
       }
       sec += upgRecs
@@ -285,7 +286,7 @@
                 <img class="card-art slots-${u.slots || 1}" src="/api/icons/${encodeURIComponent(u.template_id)}?v=3" alt="">
                 <div class="card-title-wrap">
                   <div class="card-title">#${u.rank} ${escapeHtml(u.title)}</div>
-                  <div class="card-meta"><span class="upgrade-tier-badge">${escapeHtml(u.current_tier)} → ${escapeHtml(u.next_tier)}</span>${escapeHtml(locLbl)}</div>
+                  <div class="card-meta"><span class="upgrade-tier-badge">${isTransform ? `🔀 ${escapeHtml(u.current_tier)}` : `${escapeHtml(u.current_tier)} → ${escapeHtml(u.next_tier)}`}</span>${escapeHtml(locLbl)}</div>
                 </div>
               </div>
               <span class="verdict-pill ${verdictClass(u.verdict)}">${escapeHtml(u.verdict)}</span>
@@ -319,7 +320,9 @@
           const icon = e.is_skill_vendor ? "✨" : e.is_shop ? "🛒" : e.is_upgrade_or_enchant ? "⚒️" : "🎭";
           const bu = e.best_upgrade;
           const upgHint = bu
-            ? `<div class="enc-upgrade-hint">⚒️ Upgrade-tip: <strong>${escapeHtml(bu.title)}</strong> (${escapeHtml(bu.current_tier)} → ${escapeHtml(bu.next_tier)})</div>`
+            ? bu.mode === "transform"
+              ? `<div class="enc-upgrade-hint">🔀 Transform-tip: <strong>${escapeHtml(bu.title)}</strong> (${escapeHtml(bu.current_tier)})</div>`
+              : `<div class="enc-upgrade-hint">⚒️ Upgrade-tip: <strong>${escapeHtml(bu.title)}</strong> (${escapeHtml(bu.current_tier)} → ${escapeHtml(bu.next_tier)})</div>`
             : "";
           return `<article class="card ${isBest ? "best" : ""}">
             <div class="card-top">

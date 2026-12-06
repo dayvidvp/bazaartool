@@ -1722,6 +1722,23 @@ def recommend_encounters(
             else:
                 score -= 22.0
                 reasons.insert(0, "Geen geschikt item in bezit om te upgraden")
+        elif (tf_spec := parse_transform_spec(enc.title, enc.description)) is not None:
+            upg_spec = tf_spec
+            upg_recs = recommend_transforms(
+                hero_clean, owned_items, builds, gamedata, spec=tf_spec, skills=active_skills
+            )
+            if upg_recs:
+                top_t = upg_recs[0]
+                reasons.insert(
+                    0,
+                    f"Beste doelwit om te transformeren: {top_t['title']} ({top_t['current_tier']}, {top_t['size']})",
+                )
+                score += 16.0 if top_t["score"] >= 55 else 0.0
+                if top_t.get("move_leftmost_hint"):
+                    reasons.append(f"Zet {top_t['title']} meest links op je bord")
+            else:
+                score -= 22.0
+                reasons.insert(0, "Geen geschikt item in bezit om te transformeren")
         elif enc.is_upgrade_or_enchant:
             if low_tier_combat >= 2:
                 score += 24.0 if day >= 5 else 18.0
@@ -1858,6 +1875,161 @@ def parse_upgrade_spec(
         "is_leftmost": is_leftmost,
         "label": label,
     }
+
+
+_TRANSFORM_LEFTMOST_RE = re.compile(
+    r"\btransform your leftmost (?:(small|medium|large) )?item into another item\b"
+)
+
+
+def parse_transform_spec(title: str, description: str) -> dict[str, Any] | None:
+    """Herken Mandala-achtige 'transform leftmost item'-keuzes (zelfde size en tier, willekeurig item)."""
+    text = f"{title or ''} {description or ''}".lower()
+    m = _TRANSFORM_LEFTMOST_RE.search(text)
+    if m:
+        size = (m.group(1) or "").capitalize()
+    elif "transform your items into something new" in text:
+        # Mandala-event zelf: de keuze daarbinnen transformeert het meest linkse item.
+        size = ""
+    else:
+        return None
+    label = f"Transformeer meest linkse {size + '-' if size else ''}item"
+    return {
+        "mode": "transform",
+        "allowed_tiers": ["Bronze", "Silver", "Gold", "Diamond"],
+        "required_tags": [],
+        "required_hero": "",
+        "requires_no_cooldown": False,
+        "required_size": size,
+        "is_leftmost": True,
+        "label": label,
+    }
+
+
+def recommend_transforms(
+    hero: str,
+    owned_items: list[OwnedItem],
+    builds: list[dict[str, Any]],
+    gamedata: GameData,
+    *,
+    spec: dict[str, Any],
+    skills: list[SkillCard] | None = None,
+) -> list[dict[str, Any]]:
+    """Rangschik bezeten items als transform-doelwit: het zwakste/minst nodige item eerst.
+
+    Transform houdt size en tier, maar het nieuwe item is willekeurig; de beste keuze
+    is dus het item dat je build het minst mist.
+    """
+    req_size = str(spec.get("required_size") or "")
+    hero_clean = (hero or "").strip()
+    hero_builds = [
+        b
+        for b in builds
+        if not hero_clean or b.get("hero", "").lower() == hero_clean.lower()
+    ]
+    meta_counts = _build_meta_counts(hero_builds)
+    owned_ids = {it.template_id for it in owned_items}
+    in_progress_builds = [
+        b
+        for b in hero_builds
+        if any(tid in owned_ids for tid in (b.get("item_ids") or []))
+    ]
+
+    candidates: list[tuple[OwnedItem, CardItem]] = []
+    for it in owned_items:
+        if it.section not in ("Player", "Storage"):
+            continue
+        card = gamedata.get_effective_item(it.template_id, it.enchantment)
+        if not card or it.tier == "Legendary":
+            continue
+        if req_size and card.size != req_size:
+            continue
+        candidates.append((it, card))
+    if not candidates:
+        return []
+
+    board_cands = sorted(
+        [(it, c) for it, c in candidates if it.section == "Player"],
+        key=lambda p: p[0].socket,
+    )
+    current_leftmost_id = board_cands[0][0].instance_id if board_cands else ""
+
+    results: list[dict[str, Any]] = []
+    for it, card in candidates:
+        keep = compute_item_combat_power(it, card, meta_counts)
+        reasons: list[str] = []
+        in_prog_hits = [
+            b for b in in_progress_builds if it.template_id in (b.get("item_ids") or [])
+        ]
+        meta_hits = [b for b in hero_builds if it.template_id in (b.get("item_ids") or [])]
+        if in_prog_hits:
+            keep += min(24.0, 14.0 + len(in_prog_hits) * 3.5)
+            b_name = in_prog_hits[0].get("archetype") or in_prog_hits[0].get("title") or "Meta Build"
+            reasons.append(f"Kern-item in lopende meta-build ({b_name}): liever houden")
+        elif meta_hits:
+            keep += min(10.0, len(meta_hits) * 2.0)
+            reasons.append(f"Gebruikt in {len(meta_hits)}x 10-win builds")
+        else:
+            reasons.append("Niet in je meta-builds")
+
+        if skills and any(
+            r.is_combat and r.polarity > 0 and card_matches_condition(card, r.condition, it.tier)
+            for sk in skills
+            for r in sk.positional_rules
+        ):
+            keep += 6.0
+            reasons.append("Synergie met je skills")
+
+        if not card.is_combat_item:
+            reasons.append("Economy-item: weinig gevechtswaarde")
+        if it.enchantment or card.active_enchantment:
+            reasons.append(f"Let op: verliest {it.enchantment or card.active_enchantment}-enchantment")
+
+        raw_points = 72.0 - keep * 1.2
+        if it.section != "Player":
+            raw_points -= 6.0
+
+        move_leftmost_hint = False
+        if it.section == "Player" and it.instance_id == current_leftmost_id:
+            reasons.insert(0, "✓ Staat al meest links op je bord")
+        else:
+            move_leftmost_hint = True
+            reasons.insert(0, "⚠️ Zet dit item eerst meest links op je bord")
+
+        norm_score = max(0, min(100, round(raw_points)))
+        results.append(
+            {
+                "mode": "transform",
+                "instance_id": it.instance_id,
+                "template_id": it.template_id,
+                "title": card.title,
+                "size": card.size,
+                "slots": card.slots,
+                "section": it.section,
+                "current_tier": it.tier,
+                "next_tier": it.tier,
+                "enchantment": it.enchantment,
+                "stat_changes": [],
+                "move_leftmost_hint": move_leftmost_hint,
+                "score": norm_score,
+                "reasons": list(dict.fromkeys(reasons))[:4],
+            }
+        )
+
+    results.sort(
+        key=lambda r: (-r["score"], 0 if r["section"] == "Player" else 1, r["title"])
+    )
+    for rank, r in enumerate(results, start=1):
+        r["rank"] = rank
+        if r["score"] >= 72:
+            r["verdict"] = "Beste doelwit"
+        elif r["score"] >= 55:
+            r["verdict"] = "Goed doelwit"
+        elif r["score"] >= 40:
+            r["verdict"] = "Twijfelgeval"
+        else:
+            r["verdict"] = "Liever houden"
+    return results
 
 
 def _compute_tier_stat_changes(
@@ -2164,7 +2336,7 @@ def build_upgrade_advice(
         t = str(current_encounter.get("title") or "")
         d = str(current_encounter.get("description") or "")
         ct = str(current_encounter.get("type") or "")
-        parsed = parse_upgrade_spec(t, d, ct)
+        parsed = parse_upgrade_spec(t, d, ct) or parse_transform_spec(t, d)
         if parsed is not None:
             spec = parsed
             trigger_source = "pedestal"
@@ -2192,18 +2364,25 @@ def build_upgrade_advice(
     if spec is None:
         return {"active": False, "recommendations": []}
 
-    recs = recommend_upgrades(
-        hero,
-        owned_items,
-        builds,
-        gamedata,
-        spec=spec,
-        max_slots=max_slots,
-        skills=skills,
-        slot_effects=slot_effects,
-    )
+    mode = str(spec.get("mode") or "upgrade")
+    if mode == "transform":
+        recs = recommend_transforms(
+            hero, owned_items, builds, gamedata, spec=spec, skills=skills
+        )
+    else:
+        recs = recommend_upgrades(
+            hero,
+            owned_items,
+            builds,
+            gamedata,
+            spec=spec,
+            max_slots=max_slots,
+            skills=skills,
+            slot_effects=slot_effects,
+        )
     return {
         "active": True,
+        "mode": mode,
         "trigger_source": trigger_source,
         "trigger_title": trigger_title,
         "trigger_description": trigger_desc,
