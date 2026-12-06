@@ -1689,7 +1689,7 @@ class TestMonoAndOverlay(unittest.TestCase):
 
         self.assertIn('id="combat-card-preview"', html_src)
         self.assertIn('popover="hint"', html_src)
-        self.assertIn("styles.css?v=12", html_src)
+        self.assertIn("styles.css?v=13", html_src)
         self.assertIn("app.js?v=", html_src)
 
         self.assertIn(".has-card-preview", css_src)

@@ -1,0 +1,56 @@
+# Changelog
+
+Alle noemenswaardige wijzigingen aan Bazaar Helper staan in dit bestand.
+De opmaak volgt [Keep a Changelog](https://keepachangelog.com/nl/1.1.0/) en de
+versies volgen [Semantic Versioning](https://semver.org/lang/nl/). De versie zelf
+staat in `backend/version.py`; het buildnummer is de korte git-commit-hash.
+De Engelse versie staat in `CHANGELOG.en.md`.
+
+## [0.6.0] - 2026-12-06
+
+### Toegevoegd
+- Versie- en buildnummer zichtbaar in dashboard en overlay, met een "Wat is er nieuw"-venster dat deze changelog toont (HOME-170).
+- Endpoint `GET /api/version` met versie, build en changelog (NL/EN).
+
+## [0.5.0] - 2026-12-06
+
+### Toegevoegd
+- Dashboard, overlay en README volledig tweetalig (NL/EN), inclusief Engelse README (HOME-164).
+- Backendteksten tweetalig: optimizer-uitleg en -redenen, Direct Memory-status, keuze-context, event log, OCR-scaninfo en API-foutmeldingen (HOME-163).
+- Nieuw veld `verdict_level` (best/strong/situational/skip) naast het vertaalde verdict (HOME-163).
+
+### Gewijzigd
+- De overlay springt automatisch naar de tab van het event: nieuwe keuze naar Keuzes, start gevecht naar Battle, einde gevecht naar Stats; een handmatige tabklik blijft staan tot de volgende overgang (HOME-168).
+
+## [0.4.0] - 2026-12-06
+
+### Toegevoegd
+- Combatsimulatie-engine (`combat_sim.py`) met Monte Carlo-winkans, Wilson-betrouwbaarheidsinterval, cooldowns, burn, poison, shield, heal, haste/slow/freeze en meer (HOME-166).
+- Monsterdata (HP, items, skills) wordt geladen uit `GameData.db` (HOME-165).
+- i18n-fundament met taal-API en taalschakelaar NL/EN (HOME-162).
+
+## [0.3.0] - 2026-12-06
+
+### Toegevoegd
+- Transform-advies voor Mandala: het minst waardevolle item wordt als doelwit aangeraden (meest links zetten), zichtbaar in dashboard en overlay (HOME-159).
+
+## [0.2.0] - 2026-12-06
+
+### Toegevoegd
+- Native launcher "Bazaar Helper.exe" (C#) met buildscript en iconen.
+- App-icoon en AppUserModelID voor de overlay, gedeeld met de launcher.
+
+### Gewijzigd
+- Direct Memory koppelt pas aan een net gestart spel zodra Mono geladen is.
+
+### Opgelost
+- De agent ontkoppelt zijn Mono-thread netjes bij afsluiten, zodat het spel niet crasht door een achtergebleven agent.
+- Een hangende OCR-aanroep blokkeert de app niet meer (readline met time-out).
+
+## [0.1.0] - 2026-12-06
+
+### Toegevoegd
+- Eerste versie: FastAPI-backend, always-on-top overlay en browserdashboard.
+- Live spelstatus via Direct Memory (Frida), met `Player.log` en OCR als terugval.
+- Keuze-advies voor items, skills en encounters, bord-optimizer en meta builds van bazaar-builds.net.
+- Live gevechtsstatistieken.
