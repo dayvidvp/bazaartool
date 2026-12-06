@@ -10,6 +10,7 @@ import argparse
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import webbrowser
@@ -128,6 +129,8 @@ class OverlayApi:
         self._collapsed_height = COLLAPSED_HEIGHT
         self._shutdown_fn = shutdown_fn
         self._window: Any = None
+        self._shutdown_lock = threading.Lock()
+        self._shutdown_requested = False
 
     def get_window_state(self) -> dict[str, Any]:
         return {
@@ -263,6 +266,23 @@ class OverlayApi:
             return False
 
     def request_shutdown(self) -> bool:
+        """Close the overlay immediately, then stop the backend.
+
+        Idempotent: a repeated click/call while shutdown is in progress is a
+        no-op. The window is destroyed first so the user gets instant feedback;
+        the backend (incl. graceful Mono/Frida detach) is stopped afterwards and
+        ``launch_overlay`` only returns once that has finished.
+        """
+        with self._shutdown_lock:
+            if self._shutdown_requested:
+                return True
+            self._shutdown_requested = True
+        win = self._window
+        if win is not None:
+            try:
+                win.destroy()
+            except Exception:
+                pass
         try:
             if self._shutdown_fn is not None:
                 self._shutdown_fn()
@@ -275,13 +295,6 @@ class OverlayApi:
                 urllib.request.urlopen(req, timeout=1.5)
         except Exception:
             pass
-        finally:
-            win = self._window
-            if win is not None:
-                try:
-                    win.destroy()
-                except Exception:
-                    pass
         return True
 
 
@@ -419,8 +432,19 @@ def launch_overlay(
     collapsed = bool(settings.get("overlay_collapsed", False))
     init_h = COLLAPSED_HEIGHT if collapsed else geom["height"]
 
+    # Called from the JS-bridge thread (quit button) and from the main thread
+    # once the window is gone; the lock makes the second caller wait until the
+    # backend has stopped cleanly instead of stopping it twice.
+    stop_lock = threading.Lock()
+    stopped = False
+
     def _shutdown() -> None:
-        _stop_backend_subprocess(backend_proc, host, port)
+        nonlocal stopped
+        with stop_lock:
+            if stopped:
+                return
+            _stop_backend_subprocess(backend_proc, host, port)
+            stopped = True
 
     api = OverlayApi(
         host=host,
@@ -455,7 +479,7 @@ def launch_overlay(
     try:
         webview.start(debug=False, icon=str(APP_ICON) if APP_ICON.is_file() else None)
     finally:
-        _stop_backend_subprocess(backend_proc, host, port)
+        _shutdown()
     return 0
 
 

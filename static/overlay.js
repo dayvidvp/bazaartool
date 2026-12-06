@@ -1626,7 +1626,12 @@
       });
     }
 
-    $("btn-quit").addEventListener("click", () => {
+    $("btn-quit").addEventListener("click", (ev) => {
+      const btn = ev.currentTarget;
+      if (btn.disabled) return;
+      btn.disabled = true;
+      btn.textContent = "…";
+      btn.title = "Afsluiten…";
       if (hasPyWebView()) {
         window.pywebview.api.request_shutdown().catch(console.error);
       } else {

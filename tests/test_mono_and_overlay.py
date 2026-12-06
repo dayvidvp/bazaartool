@@ -1984,5 +1984,32 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertEqual(adv["recommendations"][0]["title"], lighter.title)
 
 
+    def test_42_overlay_request_shutdown_closes_window_first_and_is_idempotent(self) -> None:
+        from backend.overlay import OverlayApi
+
+        events: list[str] = []
+
+        class _DummyWin:
+            def destroy(self) -> None:
+                events.append("destroy")
+
+        api = OverlayApi(
+            "127.0.0.1",
+            8765,
+            {"x": 24, "y": 24, "width": 410, "height": 740},
+            False,
+            shutdown_fn=lambda: events.append("shutdown"),
+        )
+        api._window = _DummyWin()
+
+        self.assertTrue(api.request_shutdown())
+        self.assertTrue(api.request_shutdown())
+        self.assertEqual(events, ["destroy", "shutdown"])
+
+        public_non_callable = [
+            name for name in dir(api) if not name.startswith("_") and not callable(getattr(api, name))
+        ]
+        self.assertEqual(public_non_callable, [])
+
 if __name__ == "__main__":
     unittest.main()
