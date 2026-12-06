@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .builds_store import BuildsStore
+from .combat_sim import CombatantSpec, from_run_state
 from .config import (
     BAZAAR_DATA_DIR,
     DATA_DIR,
@@ -160,6 +161,18 @@ class AppContext:
         self._last_broadcast_ts: float = 0.0
         self._bg_tasks: list[asyncio.Task[Any]] = []
 
+    def _player_combatant(self) -> CombatantSpec | None:
+        """Player side for the win-chance sim; only built when a monster fight is offered."""
+        if not self.state.board or not any(
+            self.gamedata.get_monster(o.get("template_id", "")) for o in self.state.offered_encounters
+        ):
+            return None
+        try:
+            return from_run_state(self.state, self.gamedata)
+        except Exception:  # noqa: BLE001 - de sim mag de payload nooit breken
+            logger.exception("Kon speler-combatant niet opbouwen")
+            return None
+
     def compute_payload(self) -> dict[str, Any]:
         set_language(self.language)
         owned = self.state.all_owned_items()
@@ -205,6 +218,7 @@ class AppContext:
             max_slots=max_slots,
             active_skills=active_skills,
             day=self.state.day,
+            player=self._player_combatant(),
         )
         upgrade_advice = build_upgrade_advice(
             self.state.hero,

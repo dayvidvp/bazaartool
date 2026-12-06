@@ -6,10 +6,11 @@ import heapq
 import itertools
 import random
 import re
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
+from .combat_sim import CombatantSpec, from_monster, simulate
 from .config import MAX_BOARD_SLOTS
 from .gamedata import (
     CardItem,
@@ -1604,6 +1605,41 @@ def recommend_skills(
     return results
 
 
+# --- Win chance against monster encounters (HOME-167) ---------------------------------
+_WIN_CACHE: "OrderedDict[tuple[str, str], dict[str, Any]]" = OrderedDict()
+_WIN_CACHE_MAX = 64
+WIN_SIM_RUNS = 200
+WIN_SIM_BUDGET_MS = 150.0  # total for all offered monsters, so the payload stays < ~200 ms
+WIN_LOW = 0.4
+WIN_HIGH = 0.8
+
+
+def encounter_win_chance(
+    player: CombatantSpec, encounter_id: str, gamedata: GameData, budget_ms: float = WIN_SIM_BUDGET_MS
+) -> dict[str, Any] | None:
+    """Simulated win chance of ``player`` against the monster of ``encounter_id``.
+
+    Cached per (player board/HP/skills, encounter): a repeated payload for the same board costs nothing.
+    Returns ``None`` when the encounter is not a known monster fight or the player has no board.
+    """
+    monster = gamedata.get_monster(encounter_id)
+    if monster is None or not player.items:
+        return None
+    key = (repr(player), encounter_id)
+    hit = _WIN_CACHE.get(key)
+    if hit is not None:
+        _WIN_CACHE.move_to_end(key)
+        return hit
+    res = simulate(player, from_monster(monster, gamedata), runs=WIN_SIM_RUNS, seed=1, time_budget_ms=budget_ms)
+    out = res.to_dict()
+    out["monster"] = monster.title
+    out["monster_hp"] = monster.health_max
+    _WIN_CACHE[key] = out
+    if len(_WIN_CACHE) > _WIN_CACHE_MAX:
+        _WIN_CACHE.popitem(last=False)
+    return out
+
+
 def recommend_encounters(
     hero: str,
     owned_items: list[OwnedItem],
@@ -1613,9 +1649,12 @@ def recommend_encounters(
     max_slots: int = MAX_BOARD_SLOTS,
     active_skills: list[SkillCard] | None = None,
     day: int = 1,
+    player: CombatantSpec | None = None,
 ) -> list[dict[str, Any]]:
     if not offered_encounters:
         return []
+    n_fights = sum(1 for o in offered_encounters if gamedata.get_monster(o.get("template_id", "")))
+    sim_budget = WIN_SIM_BUDGET_MS / max(1, n_fights)
 
     hero_clean = (hero or "").strip()
     board_items = [it for it in owned_items if it.section == "Player"]
@@ -1783,6 +1822,17 @@ def recommend_encounters(
             score += 12.0 if day >= 5 else 6.0
             reasons.append(tr("enc.max_health"))
 
+        # 6. Monster fight: simulated win chance weighs in (±20) and warns when low
+        win = encounter_win_chance(player, enc.id, gamedata, sim_budget) if player is not None else None
+        if win is not None:
+            wr = float(win["win_rate"])
+            score += (wr - 0.5) * 40.0
+            pct = round(wr * 100)
+            if wr < WIN_LOW:
+                reasons.insert(0, tr("enc.win_low", pct=pct, monster=win["monster"]))
+            elif wr >= WIN_HIGH:
+                reasons.append(tr("enc.win_high", pct=pct, monster=win["monster"]))
+
         if not reasons:
             reasons.append(enc.description or tr("enc.generic"))
 
@@ -1804,6 +1854,10 @@ def recommend_encounters(
                 "confidence": offer.get("confidence", 100.0),
                 "score": norm_score,
                 "reasons": list(dict.fromkeys(reasons))[:4],
+                "win_rate": win["win_rate"] if win else None,
+                "win_ci_low": win["ci_low"] if win else None,
+                "win_ci_high": win["ci_high"] if win else None,
+                "win_sim": win,
             }
         )
 

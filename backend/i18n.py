@@ -187,6 +187,8 @@ NL: dict[str, str] = {
     "enc.economy_xp": "Snelle economy / XP-groei",
     "enc.max_health": "Extra Max Health voor langere gevechten",
     "enc.generic": "Algemene shop / encounter keuze",
+    "enc.win_low": "⚠️ Lage slaagkans ({pct}%) tegen {monster}",
+    "enc.win_high": "Hoge slaagkans ({pct}%) tegen {monster}",
     # --- Optimizer: upgrade / transform ---
     "spec.leftmost": "meest linkse",
     "spec.passive": "passief",
@@ -390,6 +392,8 @@ EN: dict[str, str] = {
     "enc.economy_xp": "Fast economy / XP growth",
     "enc.max_health": "Extra Max Health for longer fights",
     "enc.generic": "Generic shop / encounter choice",
+    "enc.win_low": "⚠️ Low win chance ({pct}%) against {monster}",
+    "enc.win_high": "High win chance ({pct}%) against {monster}",
     # --- Optimizer: upgrade / transform ---
     "spec.leftmost": "leftmost",
     "spec.passive": "passive",
