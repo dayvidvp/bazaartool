@@ -755,8 +755,14 @@ class TestMonoAndOverlay(unittest.TestCase):
             args, kwargs = popen_mock.call_args
             self.assertEqual(args[0][0], "C:\\venv\\python.exe")
             self.assertEqual(kwargs.get("stdin"), subprocess.DEVNULL)
-            self.assertEqual(kwargs.get("stdout"), subprocess.DEVNULL)
-            self.assertEqual(kwargs.get("stderr"), subprocess.DEVNULL)
+            # Backend output goes to logs/backend.log (stderr merged into it),
+            # or to DEVNULL if the log file could not be opened.
+            stdout_target = kwargs.get("stdout")
+            if stdout_target is subprocess.DEVNULL:
+                self.assertEqual(kwargs.get("stderr"), subprocess.DEVNULL)
+            else:
+                self.assertTrue(str(getattr(stdout_target, "name", "")).endswith("backend.log"))
+                self.assertEqual(kwargs.get("stderr"), subprocess.STDOUT)
             if sys.platform == "win32":
                 self.assertEqual(kwargs.get("creationflags"), subprocess.CREATE_NO_WINDOW)
 

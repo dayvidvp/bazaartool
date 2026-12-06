@@ -92,7 +92,8 @@ const seenMessageIds = {};
 const seenMessageOrder = [];
 const MAX_SEEN_MESSAGE_IDS = 512;
 
-const mono = Process.getModuleByName('mono-2.0-bdwgc.dll');
+const mono = Process.findModuleByName('mono-2.0-bdwgc.dll');
+if (mono === null) throw new Error('MONO_NOT_READY: mono-2.0-bdwgc.dll not loaded yet');
 function monoExport(name, ret, args) {
     const addr = mono.getExportByName(name);
     if (!addr) { send({type:'error',msg:'Export not found: '+name}); return null; }
@@ -141,18 +142,70 @@ const mono_class_get_parent = monoOptionalExport('mono_class_get_parent','pointe
 const mono_class_vtable = monoOptionalExport('mono_class_vtable','pointer',['pointer','pointer']);
 const mono_field_static_get_value = monoOptionalExport('mono_field_static_get_value','void',['pointer','pointer','pointer']);
 
+const mono_gchandle_new = monoOptionalExport('mono_gchandle_new','uint32',['pointer','int']);
+const mono_gchandle_free = monoOptionalExport('mono_gchandle_free','void',['uint32']);
+const mono_thread_detach = monoOptionalExport('mono_thread_detach','void',['pointer']);
+
 const domain = mono_get_root_domain();
-if (!domain.isNull()) { mono_thread_attach(domain); send({type:'info',msg:'Attached to Mono domain'}); }
+// Never touch the Mono API from an unregistered thread: if Mono is not ready
+// yet, fail the load so the worker retries later instead of half-initialising.
+if (domain.isNull()) throw new Error('MONO_NOT_READY: root domain is NULL');
+const _monoAgentThread = mono_thread_attach(domain);
+send({type:'info',msg:'Attached to Mono domain'});
+
+// Pin a managed object with a GC handle so it cannot be collected (and its
+// memory reused) while a deferred read is still pending. Returns 0 on failure.
+function pinObj(p) {
+    try {
+        if (mono_gchandle_new && p && !p.isNull()) return mono_gchandle_new(p, 1);
+    } catch (e) {}
+    return 0;
+}
+function unpinObj(h) {
+    try { if (h && mono_gchandle_free) mono_gchandle_free(h); } catch (e) {}
+}
+// Run fn later on the JS thread while keeping the given objects alive. If an
+// object cannot be pinned the deferred read is skipped: reading an unpinned
+// pointer off-thread can crash the game.
+function deferPinned(objs, fn) {
+    const handles = [];
+    for (const o of objs) {
+        const h = pinObj(o);
+        if (!h) { for (const x of handles) unpinObj(x); return false; }
+        handles.push(h);
+    }
+    setImmediate(function() {
+        try { fn(); } finally { for (const h of handles) unpinObj(h); }
+    });
+    return true;
+}
+
+// Cleanly unregister the agent thread from Mono when the script unloads, so
+// the GC never tries to suspend a thread that no longer exists.
+rpc.exports = {
+    dispose: function() {
+        try {
+            if (mono_thread_detach && _monoAgentThread && !_monoAgentThread.isNull()) {
+                mono_thread_detach(_monoAgentThread);
+            }
+        } catch (e) {}
+    }
+};
 
 // imageMap is rebuilt rather than reassigned (it's const and closed over by
 // many helpers). rebuildImageMap re-enumerates the live assembly set so an
 // early attach (issue #158) can pick up gameplay assemblies that JIT-load
 // after script load.
 const imageMap = {};
+// One shared callback for all rebuilds (creating a new NativeCallback per
+// retry leaked up to ~200 trampolines).
+let _asmCollect = [];
+const _asmForeachCb = new NativeCallback(function(a,u){_asmCollect.push(a);},'void',['pointer','pointer']);
 function rebuildImageMap() {
     const assemblies = [];
-    const asmCb = new NativeCallback(function(a,u){assemblies.push(a);},'void',['pointer','pointer']);
-    mono_assembly_foreach(asmCb, ptr(0));
+    _asmCollect = assemblies;
+    mono_assembly_foreach(_asmForeachCb, ptr(0));
+    _asmCollect = [];
     for (const k of Object.keys(imageMap)) delete imageMap[k];
     for (const asm of assemblies) {
         const img = mono_assembly_get_image(asm);
@@ -404,6 +457,7 @@ function isKnownBadPointer(ptrValue) {
 const _rangeCache = {};
 const _rangeCacheKeys = []; // insertion-order key list for LRU-style eviction
 const _RANGE_CACHE_MAX = 256;
+const _RANGE_CACHE_TTL_MS = 1000;
 let _rangeCacheHits = 0;
 let _rangeCacheMisses = 0;
 function resetRangeCache() {
@@ -416,8 +470,12 @@ function isReadableAddress(ptrValue, size) {
         // Cache lookup on page-aligned address (4KB pages)
         const pageKey = ptrValue.and(ptr('0xFFFFFFFFFFFFF000')).toString();
         let range;
-        if (pageKey in _rangeCache) {
-            range = _rangeCache[pageKey];
+        const _now = Date.now();
+        const _cached = _rangeCache[pageKey];
+        // Entries expire quickly: the GC/allocator does release and remap heap
+        // pages, so a stale "readable" answer could let a bad pointer through.
+        if (_cached !== undefined && (_now - _cached.t) < _RANGE_CACHE_TTL_MS) {
+            range = _cached.range;
             _rangeCacheHits++;
         } else {
             range = Process.findRangeByAddress(ptrValue);
@@ -426,8 +484,8 @@ function isReadableAddress(ptrValue, size) {
                 const evict = _rangeCacheKeys.splice(0, _RANGE_CACHE_MAX >> 1);
                 for (const k of evict) delete _rangeCache[k];
             }
-            _rangeCache[pageKey] = range;
-            _rangeCacheKeys.push(pageKey);
+            if (!(pageKey in _rangeCache)) _rangeCacheKeys.push(pageKey);
+            _rangeCache[pageKey] = {range: range, t: _now};
             _rangeCacheMisses++;
         }
         if (!range || String(range.protection || '').indexOf('r') === -1) return false;
@@ -2881,7 +2939,7 @@ function readGameSimFast(dataPtr, includeCards, includePlayerAttrs, includeTempl
                     }
                 } else if (eventsSize === null || eventsSize > 0) {
                     const _snapshotId = snapshotCounter + 1;
-                    setImmediate(function() {
+                    deferPinned([eventsPtr], function() {
                         try {
                             const templateEvents = readGameSimTemplateEventsFromList(eventsPtr);
                             if (templateEvents.length > 0) {
@@ -2900,7 +2958,7 @@ function readGameSimFast(dataPtr, includeCards, includePlayerAttrs, includeTempl
             const cardCollectionPtr = cardRef ? cardRef.ptr : null;
             if (cardCollectionPtr && !cardCollectionPtr.isNull()) {
                 const _snapshotId = snapshotCounter + 1;
-                setImmediate(function() {
+                deferPinned([cardCollectionPtr], function() {
                     try {
                         const cards = readCardHashSet(cardCollectionPtr);
                         if (cards.length > 0) {
@@ -3019,16 +3077,16 @@ function readDynamicStateLean(dataPtr){if(!dataPtr||dataPtr.isNull())return null
 //
 // On empty/exception, flip _pendingSyncAttrsRead so the next hook falls back
 // to sync and we don't silently drop attrs forever.
-function dispatchDeferredPlayerAttrs(playerPtr,snapshotId){try{const attrsPtr=readDynamicObjectField(playerPtr,['Attributes']);if(!attrsPtr||attrsPtr.isNull())return false;setImmediate(function(){try{const attrsDict=readEnumIntDict(attrsPtr,null,KEEP_PLAYER_ATTR_IDS,KEEP_PLAYER_ATTR_COUNT);const attrs={};for(const[k,v]of Object.entries(attrsDict))attrs[E_PLAYER_ATTRIBUTE[parseInt(k)]||('attr_'+k)]=v;const attrCount=Object.keys(attrs).length;if(attrCount>0){_deferredAttrsSuccessCount++;send({type:'deferred_player_attrs',snapshot_id:snapshotId,attrs:attrs});}else{_deferredAttrsFailureCount++;_pendingSyncAttrsRead=true;}maybeReportAttrsStats();}catch(e){_deferredAttrsFailureCount++;_pendingSyncAttrsRead=true;send({type:'debug',msg:'deferred-player-attrs:'+e});}});return true;}catch(e){return false;}}
+function dispatchDeferredPlayerAttrs(playerPtr,snapshotId){try{const attrsPtr=readDynamicObjectField(playerPtr,['Attributes']);if(!attrsPtr||attrsPtr.isNull())return false;if(!deferPinned([attrsPtr],function(){try{const attrsDict=readEnumIntDict(attrsPtr,null,KEEP_PLAYER_ATTR_IDS,KEEP_PLAYER_ATTR_COUNT);const attrs={};for(const[k,v]of Object.entries(attrsDict))attrs[E_PLAYER_ATTRIBUTE[parseInt(k)]||('attr_'+k)]=v;const attrCount=Object.keys(attrs).length;if(attrCount>0){_deferredAttrsSuccessCount++;send({type:'deferred_player_attrs',snapshot_id:snapshotId,attrs:attrs});}else{_deferredAttrsFailureCount++;_pendingSyncAttrsRead=true;}maybeReportAttrsStats();}catch(e){_deferredAttrsFailureCount++;_pendingSyncAttrsRead=true;send({type:'debug',msg:'deferred-player-attrs:'+e});}}))return false;return true;}catch(e){return false;}}
 
 function maybeReportAttrsStats(){const now=Date.now();if(now-_lastAttrsStatReportMs<ATTRS_STAT_REPORT_INTERVAL_MS)return;_lastAttrsStatReportMs=now;if(FAST_GAMESIM_PATH&&ATTRS_THROTTLE_ON_STATE_CHANGE){send({type:'info',msg:'QW10 attrs stats: sync_reads='+_attrsSyncReadCount+' throttled='+_attrsSyncThrottledCount+' empty='+_attrsSyncEmptyCount+' from_cache='+_attrsFromCacheCount+' fast_dict='+_fastAttrsReadCount+' fast_dict_fail='+_fastAttrsFailCount+' dict_layout='+(!!_playerAttrsDictLayout)+' selset_hits='+_selectionSetCacheHits+' selset_misses='+_selectionSetCacheMisses});return;}const total=_deferredAttrsSuccessCount+_deferredAttrsFailureCount;if(total===0)return;const failureRate=(_deferredAttrsFailureCount/total*100).toFixed(1);send({type:'info',msg:'deferred_player_attrs stats: success='+_deferredAttrsSuccessCount+' failure='+_deferredAttrsFailureCount+' sync_fallback='+_syncAttrsFallbackCount+' failure_rate='+failureRate+'%'});}
 // includeCards=true now grabs only the collection pointer on the game thread, then defers heavy decode
-function readDynamicStatePayload(dataPtr, includeCards, includePlayerAttrs, includeTemplateEvents, baseSnapshot){if(!dataPtr||dataPtr.isNull())return null;const r=cloneDynamicSnapshotBase(baseSnapshot);let sawAny=!!baseSnapshot;try{const runPtr=readDynamicObjectField(dataPtr,['Run']);if(runPtr&&!runPtr.isNull()){if(!baseSnapshot||!baseSnapshot.run||Object.keys(baseSnapshot.run).length===0)r.run=readDynamicRunSnapshot(runPtr);sawAny=true;}const statePtr=readDynamicObjectField(dataPtr,['CurrentState']);if(statePtr&&!statePtr.isNull()){if(!baseSnapshot||!baseSnapshot.state||Object.keys(baseSnapshot.state).length===0){r.state=readDynamicRunStateSnapshot(statePtr);}else{const encounterId=readDynamicStringField(statePtr,['CurrentEncounterId']);if(encounterId!==null)r.state.current_encounter_id=encounterId;}sawAny=true;}const playerPtr=readDynamicObjectField(dataPtr,['Player']);if(playerPtr&&!playerPtr.isNull()){const needFullPlayer=includePlayerAttrs||!baseSnapshot||!baseSnapshot.player||Object.keys(baseSnapshot.player).length===0;if(needFullPlayer){const wantAttrsSync=includePlayerAttrs&&_pendingSyncAttrsRead;if(wantAttrsSync){_pendingSyncAttrsRead=false;_syncAttrsFallbackCount++;}r.player=Object.assign({},r.player,readDynamicPlayerSnapshot(playerPtr,wantAttrsSync));if(includePlayerAttrs&&!wantAttrsSync)dispatchDeferredPlayerAttrs(playerPtr,snapshotCounter+1);}sawAny=true;}if(includeTemplateEvents){const eventsPtr=readDynamicObjectField(dataPtr,['Events']);if(eventsPtr&&!eventsPtr.isNull()){const _snapshotId=snapshotCounter+1;setImmediate(function(){try{const templateEvents=readGameSimTemplateEventsFromList(eventsPtr);if(templateEvents.length>0){send({type:'deferred_template_events',snapshot_id:_snapshotId,card_template_events:templateEvents});}}catch(e){send({type:'debug',msg:'deferred-template-events:'+e});}});}}if(includeCards){// Capture-and-release: grab pointer on game thread, decode in setImmediate
+function readDynamicStatePayload(dataPtr, includeCards, includePlayerAttrs, includeTemplateEvents, baseSnapshot){if(!dataPtr||dataPtr.isNull())return null;const r=cloneDynamicSnapshotBase(baseSnapshot);let sawAny=!!baseSnapshot;try{const runPtr=readDynamicObjectField(dataPtr,['Run']);if(runPtr&&!runPtr.isNull()){if(!baseSnapshot||!baseSnapshot.run||Object.keys(baseSnapshot.run).length===0)r.run=readDynamicRunSnapshot(runPtr);sawAny=true;}const statePtr=readDynamicObjectField(dataPtr,['CurrentState']);if(statePtr&&!statePtr.isNull()){if(!baseSnapshot||!baseSnapshot.state||Object.keys(baseSnapshot.state).length===0){r.state=readDynamicRunStateSnapshot(statePtr);}else{const encounterId=readDynamicStringField(statePtr,['CurrentEncounterId']);if(encounterId!==null)r.state.current_encounter_id=encounterId;}sawAny=true;}const playerPtr=readDynamicObjectField(dataPtr,['Player']);if(playerPtr&&!playerPtr.isNull()){const needFullPlayer=includePlayerAttrs||!baseSnapshot||!baseSnapshot.player||Object.keys(baseSnapshot.player).length===0;if(needFullPlayer){const wantAttrsSync=includePlayerAttrs&&_pendingSyncAttrsRead;if(wantAttrsSync){_pendingSyncAttrsRead=false;_syncAttrsFallbackCount++;}r.player=Object.assign({},r.player,readDynamicPlayerSnapshot(playerPtr,wantAttrsSync));if(includePlayerAttrs&&!wantAttrsSync)dispatchDeferredPlayerAttrs(playerPtr,snapshotCounter+1);}sawAny=true;}if(includeTemplateEvents){const eventsPtr=readDynamicObjectField(dataPtr,['Events']);if(eventsPtr&&!eventsPtr.isNull()){const _snapshotId=snapshotCounter+1;deferPinned([eventsPtr],function(){try{const templateEvents=readGameSimTemplateEventsFromList(eventsPtr);if(templateEvents.length>0){send({type:'deferred_template_events',snapshot_id:_snapshotId,card_template_events:templateEvents});}}catch(e){send({type:'debug',msg:'deferred-template-events:'+e});}});}}if(includeCards){// Capture-and-release: grab pointer on game thread, decode in setImmediate
 const cardRef=findCardCollectionField(dataPtr,['Cards']);const cardCollectionPtr=cardRef?cardRef.ptr:null;if(cardCollectionPtr&&!cardCollectionPtr.isNull()){const _snapshotId=snapshotCounter+1;// will match snap.id after hookMethod increments
-setImmediate(function(){try{const cards=readCardHashSet(cardCollectionPtr);if(cards.length>0){const deferred={offered:[],player_board:[],player_stash:[],player_skills:[],opponent_board:[]};for(const c of cards)bucketCard(c,deferred);send({type:'deferred_cards',snapshot_id:_snapshotId,cards:deferred});}else{logCardCollectionInfo('deferred-dynamic-empty:'+(cardRef.className||'?'),'Deferred dynamic card collection '+cardRef.className+' yielded 0 cards');}}catch(e){send({type:'debug',msg:'deferred-dynamic-cards:'+e});}});sawAny=true;}}}catch(e){send({type:'debug',msg:'readDynamicStatePayload:'+e});}return sawAny?r:null;}
+deferPinned([cardCollectionPtr],function(){try{const cards=readCardHashSet(cardCollectionPtr);if(cards.length>0){const deferred={offered:[],player_board:[],player_stash:[],player_skills:[],opponent_board:[]};for(const c of cards)bucketCard(c,deferred);send({type:'deferred_cards',snapshot_id:_snapshotId,cards:deferred});}else{logCardCollectionInfo('deferred-dynamic-empty:'+(cardRef.className||'?'),'Deferred dynamic card collection '+cardRef.className+' yielded 0 cards');}}catch(e){send({type:'debug',msg:'deferred-dynamic-cards:'+e});}});sawAny=true;}}}catch(e){send({type:'debug',msg:'readDynamicStatePayload:'+e});}return sawAny?r:null;}
 function readGameStateSnapshot(sp, includeCards){if(!sp||sp.isNull())return null;const r={run:{},state:{},player:{},offered:[],player_board:[],player_stash:[],player_skills:[],opponent_board:[]};try{const runPtr=readObjectField(sp,'GameStateSnapshotDTO','Run');const statePtr=readObjectField(sp,'GameStateSnapshotDTO','CurrentState');const playerPtr=readObjectField(sp,'GameStateSnapshotDTO','Player');if(runPtr&&!runPtr.isNull())r.run=readRunSnapshot(runPtr);else logNullField('GameStateSnapshotDTO.Run','was null');if(statePtr&&!statePtr.isNull())r.state=readRunStateSnapshot(statePtr);else logNullField('GameStateSnapshotDTO.CurrentState','was null');if(playerPtr&&!playerPtr.isNull())r.player=readPlayerSnapshot(playerPtr);else logNullField('GameStateSnapshotDTO.Player','was null');if(includeCards){// Capture-and-release: grab pointer on game thread, decode in setImmediate
 const cardRef=findCardCollectionField(sp,['Cards']);const cardCollectionPtr=cardRef?cardRef.ptr:null;if(cardCollectionPtr&&!cardCollectionPtr.isNull()){const _snapshotId=snapshotCounter+1;// will match snap.id after hookMethod increments
-setImmediate(function(){try{const cards=readCardHashSet(cardCollectionPtr);if(cards.length>0){const deferred={offered:[],player_board:[],player_stash:[],player_skills:[],opponent_board:[]};for(const c of cards)bucketCard(c,deferred);send({type:'deferred_cards',snapshot_id:_snapshotId,cards:deferred});}else{logCardCollectionInfo('deferred-snapshot-empty:'+(cardRef.className||'?'),'Deferred snapshot card collection '+(cardRef.className||'?')+' yielded 0 cards');}}catch(e){send({type:'debug',msg:'deferred-snapshot-cards:'+e});}});}else logNullField('GameStateSnapshotDTO.Cards','was null');}}catch(e){send({type:'debug',msg:'readSnapshot:'+e});}return r;}
+deferPinned([cardCollectionPtr],function(){try{const cards=readCardHashSet(cardCollectionPtr);if(cards.length>0){const deferred={offered:[],player_board:[],player_stash:[],player_skills:[],opponent_board:[]};for(const c of cards)bucketCard(c,deferred);send({type:'deferred_cards',snapshot_id:_snapshotId,cards:deferred});}else{logCardCollectionInfo('deferred-snapshot-empty:'+(cardRef.className||'?'),'Deferred snapshot card collection '+(cardRef.className||'?')+' yielded 0 cards');}}catch(e){send({type:'debug',msg:'deferred-snapshot-cards:'+e});}});}else logNullField('GameStateSnapshotDTO.Cards','was null');}}catch(e){send({type:'debug',msg:'readSnapshot:'+e});}return r;}
 
 // Hooking
 
@@ -3208,7 +3266,7 @@ function tryExtractSnapshot(method,args){
                 if(messageId)rememberMessageId(messageId);
                 const _combatDataPtr=dataPtr;
                 const _combatMsgId=messageId;
-                setImmediate(function(){
+                deferPinned([_combatDataPtr],function(){
                     try{
                         const combatData=readCombatSimPayload(_combatDataPtr,_combatMsgId);
                         if(combatData){

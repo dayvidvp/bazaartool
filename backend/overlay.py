@@ -28,6 +28,24 @@ EXPANDED_OPACITY = 1.0
 DEFAULT_GEOMETRY = {"x": 24, "y": 24, "width": 410, "height": 740}
 
 
+APP_USER_MODEL_ID = "BazaarTool.BazaarHelper"
+"""Must match Launcher.AppId in launcher/BazaarHelper.cs, so the pinned
+launcher and the overlay window share one taskbar button."""
+
+APP_ICON = Path(__file__).resolve().parent.parent / "assets" / "bazaar_helper.ico"
+
+
+def _set_app_user_model_id() -> None:
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_USER_MODEL_ID)
+    except Exception:
+        pass
+
+
 def _clamp_collapsed_height(value: Any) -> int:
     try:
         h = int(round(float(value)))
@@ -296,15 +314,31 @@ def _start_backend_subprocess(host: str, port: int) -> subprocess.Popen[Any]:
         "--log-level",
         "warning",
     ]
+    # Keep backend output (incl. Mono worker warnings/errors) in a log file so
+    # crashes can be investigated; the previous run is kept as backend.prev.log.
+    log_target: Any = subprocess.DEVNULL
+    try:
+        log_dir = Path(__file__).resolve().parent.parent / "logs"
+        log_dir.mkdir(exist_ok=True)
+        log_path = log_dir / "backend.log"
+        if log_path.exists():
+            log_path.replace(log_dir / "backend.prev.log")
+        log_target = open(log_path, "ab")
+    except Exception:
+        log_target = subprocess.DEVNULL
     kwargs: dict[str, Any] = {
         "env": os.environ.copy(),
         "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
+        "stdout": log_target,
+        "stderr": subprocess.STDOUT if log_target is not subprocess.DEVNULL else subprocess.DEVNULL,
     }
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-    return subprocess.Popen(cmd, **kwargs)
+    try:
+        return subprocess.Popen(cmd, **kwargs)
+    finally:
+        if log_target is not subprocess.DEVNULL:
+            log_target.close()
 
 
 def _stop_backend_subprocess(proc: subprocess.Popen[Any] | None, host: str, port: int) -> None:
@@ -322,8 +356,11 @@ def _stop_backend_subprocess(proc: subprocess.Popen[Any] | None, host: str, port
     except Exception:
         pass
     if proc.poll() is None:
+        # The backend first lets the Mono worker unload its agent and detach
+        # from the game (up to ~6s). Force-killing the process tree before that
+        # leaves the agent injected and can crash the game.
         try:
-            proc.wait(timeout=2.5)
+            proc.wait(timeout=12.0)
         except Exception:
             pass
     if proc.poll() is None and sys.platform == "win32":
@@ -358,6 +395,7 @@ def launch_overlay(
 ) -> int:
     if no_mono:
         os.environ["BAZAAR_NO_MONO"] = "1"
+    _set_app_user_model_id()
 
     backend_proc: subprocess.Popen[Any] | None = None
     if not _is_server_up(host, port):
@@ -414,7 +452,7 @@ def launch_overlay(
 
         window.events.shown += _on_shown
     try:
-        webview.start(debug=False)
+        webview.start(debug=False, icon=str(APP_ICON) if APP_ICON.is_file() else None)
     finally:
         _stop_backend_subprocess(backend_proc, host, port)
     return 0
