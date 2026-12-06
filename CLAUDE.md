@@ -11,7 +11,12 @@ Bazaar Helper: a local Windows companion app for the game **The Bazaar** — a F
 Every change to this repo must go through an issue in **Multica** (self-hosted, workspace `Homelab`, project `bazaartool`, issue keys `HOME-…`). Don't change code without a matching issue; create one first if it doesn't exist.
 
 - CLI: `%LOCALAPPDATA%\Programs\@multicadesktop\resources\app.asar.unpacked\resources\bin\multica.exe --profile desktop-192.168.0.2-8090` (workspace via `--workspace-id` / `MULTICA_WORKSPACE_ID`).
-- Two developer agents work in parallel: **Developer (lokaal)** (Opus) and **Developer (lokaal) (agy)** (Gemini neon). Split work into sub-issues with `--parent`, `--stage` and `--blocked-by`, so that parallel tasks never touch the same files (typical split: backend Python vs `static/`, or a new module vs existing ones). Give complex/architectural work to Opus.
+- Developer agents (indeling sinds 2026-12-06):
+  - **Developer (DeepSeek)**: standaard-implementer, maximaal 3 runs tegelijk.
+  - **Developer (Gemini)**: overflow wanneer DeepSeek vol zit; doet ook frontend/UI (`static/`).
+  - **Developer (Claude)** (Sonnet): werk waar oordeel voor nodig is — architectuur, lastige refactors.
+  - **Senior Developer (lokaal)** (Opus) en **Principal Developer (lokaal)** (Fable): alleen voor escalatie.
+- Split work into sub-issues with `--parent`, `--stage` and `--blocked-by`, so that parallel tasks never touch the same files (typical split: backend Python vs `static/`, or a new module vs existing ones). Complex/architectural work goes to **Developer (Claude)**; if that gets stuck, escalate to **Senior Developer (lokaal)**.
 
 ## Commands
 
