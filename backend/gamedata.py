@@ -400,6 +400,59 @@ class SimpleCard:
         }
 
 
+@dataclass
+class MonsterItemSpec:
+    template_id: str
+    title: str = ""
+    tier: str = "Bronze"
+    enchantment: str = ""
+    socket: int = 0
+    attributes: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class MonsterSkillSpec:
+    template_id: str
+    title: str = ""
+    tier: str = "Bronze"
+
+
+@dataclass
+class MonsterSpec:
+    encounter_id: str
+    monster_template_id: str
+    title: str
+    health_max: int
+    level: int = 0
+    regen: int = 0
+    items: list[MonsterItemSpec] = field(default_factory=list)
+    skills: list[MonsterSkillSpec] = field(default_factory=list)
+    slot_effects: dict[int, str] = field(default_factory=dict)
+    reward_gold: int = 0
+    reward_xp: int = 0
+    sandstorm_enabled: bool = True
+    starting_tier: str = "Bronze"
+    spawning_eligibility: str = ""
+
+
+def _parse_socket_index(socket_id: str | None) -> int:
+    if not socket_id:
+        return 0
+    m = re.search(r"(\d+)$", str(socket_id))
+    return int(m.group(1)) if m else 0
+
+
+def _resolve_socket_effect_name(internal_name: str | None) -> str:
+    if not internal_name:
+        return ""
+    m = re.match(r"^\[([^\]]+)\]", str(internal_name).strip())
+    token = m.group(1).strip() if m else str(internal_name).strip()
+    note_m = re.match(r"^([A-G])\s+Note$", token, re.IGNORECASE)
+    if note_m:
+        return f"Note_{note_m.group(1).upper()}"
+    return normalize_slot_effect(token)
+
+
 class GameData:
     """In-memory index of all cards from The Bazaar GameData.db."""
 
@@ -408,9 +461,11 @@ class GameData:
         self.items_by_id: dict[str, CardItem] = {}
         self.skills_by_id: dict[str, SkillCard] = {}
         self.encounters_by_id: dict[str, SimpleCard] = {}
+        self.monsters_by_encounter_id: dict[str, MonsterSpec] = {}
         self.items_by_title_lower: dict[str, CardItem] = {}
         self.skills_by_title_lower: dict[str, SkillCard] = {}
         self.encounters_by_title_lower: dict[str, SimpleCard] = {}
+        self.monsters_by_title_lower: dict[str, MonsterSpec] = {}
         self.playable_items: list[CardItem] = []
         self.playable_skills: list[SkillCard] = []
         self.playable_encounters: list[SimpleCard] = []
@@ -423,6 +478,9 @@ class GameData:
     def _load(self) -> None:
         uri = f"file:{self.db_path}?mode=ro"
         conn = sqlite3.connect(uri, uri=True)
+        raw_combat_encounters: list[tuple[str, str, dict[str, Any]]] = []
+        raw_monsters_by_id: dict[str, dict[str, Any]] = {}
+        socket_effect_by_id: dict[str, str] = {}
         try:
             cur = conn.cursor()
             for cid, blob in cur.execute("SELECT Id, Data FROM cards"):
@@ -440,8 +498,49 @@ class GameData:
                     self.skills_by_id[cid] = self._parse_skill(cid, title, raw)
                 elif ctype.startswith("TCardEncounter"):
                     self.encounters_by_id[cid] = self._parse_encounter(cid, ctype, title, raw)
+                    if ctype == "TCardEncounterCombat":
+                        raw_combat_encounters.append((cid, title, raw))
+                elif ctype in ("TCardSocketEffect", "TCardMusicNoteSocketEffect"):
+                    eff_name = _resolve_socket_effect_name(raw.get("InternalName") or title)
+                    if eff_name:
+                        socket_effect_by_id[cid] = eff_name
+
+            has_monsters = cur.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='monsters'"
+            ).fetchone()
+            if has_monsters:
+                for mid, blob in cur.execute("SELECT Id, Data FROM monsters"):
+                    raw_monsters_by_id[mid] = json.loads(blob.decode("utf-8"))
         finally:
             conn.close()
+
+        for cid, title, raw_enc in raw_combat_encounters:
+            spec = self._parse_monster(cid, title, raw_enc, raw_monsters_by_id, socket_effect_by_id)
+            if spec is not None:
+                self.monsters_by_encounter_id[cid] = spec
+
+        elig_rank = {"Always": 3, "GuidOnly": 2, "Never": 1}
+        for spec in self.monsters_by_encounter_id.values():
+            key = spec.title.strip().lower()
+            if not key or key.startswith("[") or key == spec.encounter_id:
+                continue
+            existing = self.monsters_by_title_lower.get(key)
+            score_new = (
+                elig_rank.get(spec.spawning_eligibility, 0),
+                1 if spec.items else 0,
+                spec.level,
+            )
+            score_old = (
+                (
+                    elig_rank.get(existing.spawning_eligibility, 0),
+                    1 if existing.items else 0,
+                    existing.level,
+                )
+                if existing
+                else (-1, -1, -1)
+            )
+            if existing is None or score_new > score_old:
+                self.monsters_by_title_lower[key] = spec
 
         # Index playable items cleanly; avoid spawner/dummy duplicates overwriting real items
         for item in self.items_by_id.values():
@@ -1063,11 +1162,108 @@ class GameData:
     def get_skill_by_title(self, title: str) -> SkillCard | None:
         return self.skills_by_title_lower.get(title.strip().lower())
 
+    def _parse_monster(
+        self,
+        encounter_id: str,
+        title: str,
+        raw_enc: dict[str, Any],
+        raw_monsters_by_id: dict[str, dict[str, Any]],
+        socket_effect_by_id: dict[str, str],
+    ) -> MonsterSpec | None:
+        combatant = raw_enc.get("CombatantType") or {}
+        monster_tid = str(combatant.get("MonsterTemplateId") or "").strip()
+        if not monster_tid:
+            return None
+        raw_monster = raw_monsters_by_id.get(monster_tid)
+        if not isinstance(raw_monster, dict):
+            return None
+
+        player = raw_monster.get("Player") or {}
+        p_attrs = player.get("Attributes") or {}
+        health_max = int(p_attrs.get("HealthMax") or 0)
+        enc_level = int(combatant.get("Level") or 0)
+        monster_level = int(p_attrs.get("Level") or 0)
+        level = enc_level if enc_level > 0 else monster_level
+        regen = int(p_attrs.get("HealthRegen") or 0)
+
+        items: list[MonsterItemSpec] = []
+        for raw_it in (player.get("Hand") or {}).get("Items") or []:
+            if not isinstance(raw_it, dict):
+                continue
+            tid = str(raw_it.get("TemplateId") or "").strip()
+            if not tid:
+                continue
+            card = self.items_by_id.get(tid)
+            tier = str(raw_it.get("Tier") or (card.starting_tier if card else "Bronze"))
+            ench = normalize_enchantment(raw_it.get("EnchantmentType"))
+            socket = _parse_socket_index(raw_it.get("SocketId"))
+            custom_attrs = dict(raw_it.get("Attributes") or {})
+            items.append(
+                MonsterItemSpec(
+                    template_id=tid,
+                    title=card.title if card else "",
+                    tier=tier,
+                    enchantment=ench,
+                    socket=socket,
+                    attributes=custom_attrs,
+                )
+            )
+        items.sort(key=lambda x: x.socket)
+
+        skills: list[MonsterSkillSpec] = []
+        for raw_sk in player.get("Skills") or []:
+            if not isinstance(raw_sk, dict):
+                continue
+            tid = str(raw_sk.get("TemplateId") or "").strip()
+            if not tid:
+                continue
+            sk_card = self.skills_by_id.get(tid)
+            tier = str(raw_sk.get("Tier") or (sk_card.starting_tier if sk_card else "Bronze"))
+            skills.append(
+                MonsterSkillSpec(
+                    template_id=tid,
+                    title=sk_card.title if sk_card else "",
+                    tier=tier,
+                )
+            )
+
+        slot_effects: dict[int, str] = {}
+        for raw_se in (player.get("Socket") or {}).get("Effects") or []:
+            if not isinstance(raw_se, dict):
+                continue
+            se_tid = str(raw_se.get("TemplateId") or "").strip()
+            eff_name = socket_effect_by_id.get(se_tid, "")
+            if eff_name:
+                slot_effects[_parse_socket_index(raw_se.get("SocketId"))] = eff_name
+
+        return MonsterSpec(
+            encounter_id=encounter_id,
+            monster_template_id=monster_tid,
+            title=title,
+            health_max=health_max,
+            level=level,
+            regen=regen,
+            items=items,
+            skills=skills,
+            slot_effects=slot_effects,
+            reward_gold=int(raw_enc.get("RewardCombatGold") or 0),
+            reward_xp=int(raw_enc.get("RewardCombatXp") or 0),
+            sandstorm_enabled=bool(raw_enc.get("SandstormEnabled", True)),
+            starting_tier=str(raw_enc.get("StartingTier") or "Bronze"),
+            spawning_eligibility=str(raw_enc.get("SpawningEligibility") or ""),
+        )
+
     def get_encounter(self, template_id: str) -> SimpleCard | None:
         return self.encounters_by_id.get(template_id)
 
     def get_encounter_by_title(self, title: str) -> SimpleCard | None:
         return self.encounters_by_title_lower.get(title.strip().lower())
+
+    def get_monster(self, encounter_id: str) -> MonsterSpec | None:
+        return self.monsters_by_encounter_id.get(encounter_id)
+
+    def get_monster_by_title(self, title: str) -> MonsterSpec | None:
+        return self.monsters_by_title_lower.get(title.strip().lower())
 
     def search_encounters(self, query: str, limit: int = 15) -> list[dict[str, Any]]:
         q = query.strip().lower()

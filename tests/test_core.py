@@ -1179,6 +1179,44 @@ class TestBazaarHelper(unittest.TestCase):
             self.assertEqual(r_off.status_code, 200)
             self.assertFalse(r_off.json()["state"]["stash_open"])
 
+    def test_22_gamedata_loads_monster_encounters(self) -> None:
+        import sqlite3
+
+        self.assertGreater(len(self.gamedata.monsters_by_encounter_id), 100)
+
+        chilly = self.gamedata.get_monster_by_title("Chilly Charles")
+        self.assertIsNotNone(chilly)
+        self.assertIs(self.gamedata.get_monster(chilly.encounter_id), chilly)
+        self.assertIn(chilly.encounter_id, self.gamedata.monsters_by_encounter_id)
+        self.assertGreater(chilly.health_max, 0)
+        self.assertGreater(chilly.level, 0)
+        self.assertGreaterEqual(len(chilly.items), 1)
+        self.assertEqual([it.socket for it in chilly.items], sorted(it.socket for it in chilly.items))
+        self.assertTrue(any(it.enchantment == "Icy" for it in chilly.items))
+        self.assertGreaterEqual(len(chilly.skills), 1)
+        self.assertIn("Chilled", chilly.slot_effects.values())
+
+        enc = self.gamedata.get_encounter(chilly.encounter_id)
+        self.assertIsNotNone(enc)
+        self.assertEqual(enc.card_type, "TCardEncounterCombat")
+
+        ban = self.gamedata.get_monster_by_title("Banannibal")
+        self.assertIsNotNone(ban)
+        self.assertGreater(ban.health_max, 0)
+        self.assertGreaterEqual(len(ban.items), 1)
+        self.assertTrue(all(it.template_id and it.tier for it in ban.items))
+
+        # Graceful fallback on a DB without a monsters table
+        with tempfile.TemporaryDirectory() as tmp:
+            min_db = Path(tmp) / "minimal.db"
+            conn = sqlite3.connect(min_db)
+            conn.execute("CREATE TABLE cards (Id TEXT PRIMARY KEY, Data BLOB NOT NULL)")
+            conn.commit()
+            conn.close()
+            gd_min = GameData(min_db)
+            self.assertTrue(gd_min.loaded)
+            self.assertEqual(gd_min.monsters_by_encounter_id, {})
+
 
 if __name__ == "__main__":
     unittest.main()
