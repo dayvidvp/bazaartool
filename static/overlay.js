@@ -1217,8 +1217,30 @@
     box.innerHTML = html;
   }
 
+  function renderLanguageButton(lang) {
+    const btn = $("btn-lang");
+    if (!btn) return;
+    const active = lang || (window.I18n ? window.I18n.getLanguage() : "nl");
+    btn.textContent = active.toUpperCase();
+    btn.dataset.lang = active;
+    if (window.I18n) {
+      const title = window.I18n.t("lang.switch_title");
+      btn.title = title;
+      btn.setAttribute("aria-label", title);
+    }
+  }
+
   function renderAll(data) {
     latestData = data;
+    if (window.I18n) {
+      const langChanged = window.I18n.syncFromPayload(data, { notify: false });
+      if (langChanged) {
+        lastBattleRenderKey = "";
+        lastStatsRenderKey = "";
+        window.I18n.applyDom();
+      }
+      renderLanguageButton(window.I18n.getLanguage());
+    }
     renderHeader(data);
     renderChoices(data);
     renderBattle(data);
@@ -1472,6 +1494,37 @@
           window.pywebview.api.open_url(targetUrl).catch(() => window.open(targetUrl, "_blank", "noopener"));
         } else {
           window.open(targetUrl, "_blank", "noopener");
+        }
+      });
+    }
+
+    const langBtn = $("btn-lang");
+    if (langBtn) {
+      langBtn.addEventListener("click", async () => {
+        const cur = window.I18n ? window.I18n.getLanguage() : "nl";
+        const next = cur === "nl" ? "en" : "nl";
+        if (window.I18n) window.I18n.setLanguage(next);
+        try {
+          const data = await api("/api/settings/language", {
+            method: "POST",
+            body: JSON.stringify({ language: next }),
+          });
+          renderAll(data);
+        } catch (err) {
+          console.error("Language switch failed", err);
+        }
+      });
+    }
+
+    if (window.I18n) {
+      renderLanguageButton(window.I18n.getLanguage());
+      window.I18n.onChange((lang) => {
+        renderLanguageButton(lang);
+        window.I18n.applyDom();
+        if (latestData) {
+          lastBattleRenderKey = "";
+          lastStatsRenderKey = "";
+          renderAll(latestData);
         }
       });
     }

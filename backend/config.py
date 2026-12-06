@@ -87,11 +87,21 @@ def detect_bazaar_data_dir() -> Path | None:
 BAZAAR_DATA_DIR = detect_bazaar_data_dir()
 
 
+SUPPORTED_LANGUAGES = ("nl", "en")
+DEFAULT_LANGUAGE = "nl"
+
+
+def normalize_language(lang: Any) -> str:
+    value = str(lang or "").strip().lower()
+    return value if value in SUPPORTED_LANGUAGES else DEFAULT_LANGUAGE
+
+
 def load_settings() -> dict[str, Any]:
     defaults: dict[str, Any] = {
         "capture_target": "primary",
         "auto_scan_choices": True,
         "mono_capture_enabled": True,
+        "language": DEFAULT_LANGUAGE,
         "overlay_geometry": {"x": 24, "y": 24, "width": 410, "height": 740},
         "overlay_collapsed": False,
     }
@@ -103,7 +113,8 @@ def load_settings() -> dict[str, Any]:
             target = str(data.get("capture_target") or "primary")
             if target == "auto":
                 target = "primary"
-            return {**defaults, **data, "capture_target": target}
+            language = normalize_language(data.get("language"))
+            return {**defaults, **data, "capture_target": target, "language": language}
     except Exception:
         pass
     return defaults

@@ -1426,8 +1426,30 @@
     }
   }
 
+  function renderLanguageSwitcher(lang) {
+    const switcher = $("lang-switcher");
+    if (!switcher) return;
+    const active = lang || (window.I18n ? window.I18n.getLanguage() : "nl");
+    switcher.querySelectorAll("[data-lang]").forEach((btn) => {
+      const isSelected = btn.getAttribute("data-lang") === active;
+      btn.classList.toggle("active", isSelected);
+      btn.setAttribute("aria-pressed", isSelected ? "true" : "false");
+    });
+    if (window.I18n) {
+      switcher.title = window.I18n.t("lang.switch_title");
+    }
+  }
+
   function renderAll(data) {
     latestData = data;
+    if (window.I18n) {
+      const langChanged = window.I18n.syncFromPayload(data, { notify: false });
+      if (langChanged) {
+        lastCombatLogRenderKey = "";
+        window.I18n.applyDom();
+      }
+      renderLanguageSwitcher(window.I18n.getLanguage());
+    }
     renderHeader(data);
     renderOffers(data);
     renderBoard(data);
@@ -1942,6 +1964,38 @@
     if (latestData) renderSettingsDebug(latestData);
     settingsDialog.showModal();
   });
+
+  const langSwitcher = $("lang-switcher");
+  if (langSwitcher) {
+    langSwitcher.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-lang]");
+      if (!btn) return;
+      const lang = btn.getAttribute("data-lang");
+      if (!lang || (window.I18n && window.I18n.getLanguage() === lang)) return;
+      if (window.I18n) window.I18n.setLanguage(lang);
+      try {
+        const data = await api("/api/settings/language", {
+          method: "POST",
+          body: JSON.stringify({ language: lang }),
+        });
+        renderAll(data);
+      } catch (err) {
+        console.error("Taalwissel mislukt", err);
+      }
+    });
+  }
+
+  if (window.I18n) {
+    renderLanguageSwitcher(window.I18n.getLanguage());
+    window.I18n.onChange((lang) => {
+      renderLanguageSwitcher(lang);
+      window.I18n.applyDom();
+      if (latestData) {
+        lastCombatLogRenderKey = "";
+        renderAll(latestData);
+      }
+    });
+  }
 
   for (const dlg of [settingsDialog, lightboxDialog]) {
     dlg.addEventListener("close", () => {

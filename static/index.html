@@ -75,6 +75,10 @@
       <button type="button" id="btn-refresh-builds" class="btn btn-secondary" title="Haal nieuwste 10-win builds op van bazaar-builds.net">
         🔄 Meta Builds
       </button>
+      <div id="lang-switcher" class="segmented lang-switcher" role="group" aria-label="Taal / Language" title="Wissel taal (NL / EN)">
+        <button type="button" class="seg-btn active" data-lang="nl" aria-pressed="true">NL</button>
+        <button type="button" class="seg-btn" data-lang="en" aria-pressed="false">EN</button>
+      </div>
       <button type="button" id="btn-settings" class="btn btn-icon" aria-label="Instellingen en OCR debug" title="Instellingen &amp; OCR debug">
         ⚙️
       </button>
@@ -316,6 +320,7 @@
     </div>
   </div>
 
-  <script src="/static/app.js?v=13"></script>
+  <script src="/static/i18n.js?v=1"></script>
+  <script src="/static/app.js?v=14"></script>
 </body>
 </html>

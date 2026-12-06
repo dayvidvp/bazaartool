@@ -29,6 +29,7 @@ from .config import (
 )
 from .gamedata import GameData
 from .hotkeys import HotkeyListener
+from .i18n import SUPPORTED_LANGUAGES, normalize_language, t
 from .icon_extractor import IconExtractor
 from .log_watcher import LogWatcher, RunState, min_slots_for_socket_span
 from .mono_manager import MonoCaptureManager, is_frida_available
@@ -112,6 +113,10 @@ class MonoCaptureRequest(BaseModel):
     enabled: bool
 
 
+class LanguageRequest(BaseModel):
+    language: str
+
+
 _shutdown_callback: Callable[[], None] | None = None
 
 
@@ -147,6 +152,7 @@ class AppContext:
         self.hotkeys: HotkeyListener | None = None
         self.auto_scan_choices: bool = bool(self.settings.get("auto_scan_choices", True))
         self.mono_capture_enabled: bool = bool(self.settings.get("mono_capture_enabled", True))
+        self.language: str = normalize_language(self.settings.get("language"))
         self._last_choice_seq: int = 0
         self._auto_scan_task: asyncio.Task[Any] | None = None
         self._broadcast_task: asyncio.Task[Any] | None = None
@@ -212,6 +218,7 @@ class AppContext:
             slot_effects=self.state.slot_effects,
         )
         return {
+            "language": self.language,
             "state": self.state.to_dict(),
             "optimization": optimization,
             "recommendations": recommendations,
@@ -238,6 +245,7 @@ class AppContext:
                 "capture_target": self.scanner.capture_target,
                 "auto_scan_choices": self.auto_scan_choices,
                 "mono_capture_enabled": self.mono_capture_enabled,
+                "language": self.language,
                 "mono": (
                     self.mono_manager.get_status()
                     if self.mono_manager is not None
@@ -757,6 +765,22 @@ async def api_set_mono_capture(body: MonoCaptureRequest) -> dict[str, Any]:
                 c.state.mono_active = False
         else:
             await c.mono_manager.set_enabled(c.mono_capture_enabled)
+    await c.broadcast_state()
+    return c.compute_payload()
+
+
+@app.post("/api/settings/language")
+async def api_set_language(body: LanguageRequest) -> dict[str, Any]:
+    c = get_ctx()
+    lang = body.language.strip().lower()
+    if lang not in SUPPORTED_LANGUAGES:
+        raise HTTPException(
+            status_code=400,
+            detail=t("error.invalid_language", c.language, language=body.language),
+        )
+    c.language = lang
+    c.settings["language"] = lang
+    save_settings(c.settings)
     await c.broadcast_state()
     return c.compute_payload()
 
