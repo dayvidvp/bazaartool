@@ -13,6 +13,10 @@
   let activeCombatPreviewTrigger = null;
   let combatPreviewHideTimer = null;
   let lastCombatLogRenderKey = "";
+  let wsMessagesSinceLast = 0;
+  let lastRenderMs = null;
+  let clientDiagTimer = null;
+  const CLIENT_DIAG_INTERVAL_MS = 60_000;
 
   const TIERS = ["Bronze", "Silver", "Gold", "Diamond", "Legendary"];
   const ENCHANTMENTS = [
@@ -2078,14 +2082,51 @@
     }
   }
 
+  function collectClientDiag() {
+    const mem = typeof performance !== "undefined" && performance.memory ? performance.memory : null;
+    const phase = (latestData && latestData.state && latestData.state.phase) || "";
+    const wsMessages = wsMessagesSinceLast;
+    wsMessagesSinceLast = 0;
+    return {
+      page: "dashboard",
+      js_heap_used_mb: mem ? Math.round((mem.usedJSHeapSize / (1024 * 1024)) * 10) / 10 : null,
+      js_heap_limit_mb: mem ? Math.round((mem.jsHeapSizeLimit / (1024 * 1024)) * 10) / 10 : null,
+      dom_nodes: document.getElementsByTagName("*").length,
+      ws_messages_since_last: wsMessages,
+      last_render_ms: lastRenderMs,
+      active_tab: null,
+      battle_live: phase === "CombatState" || phase === "PVPCombatState",
+    };
+  }
+
+  function postClientDiag() {
+    if (document.hidden) return;
+    try {
+      fetch("/api/diag/client", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(collectClientDiag()),
+        priority: "low",
+      }).catch(() => {});
+    } catch (_) {}
+  }
+
+  function startClientDiag() {
+    if (clientDiagTimer !== null) return;
+    clientDiagTimer = setInterval(postClientDiag, CLIENT_DIAG_INTERVAL_MS);
+  }
+
   // WebSocket live sync
   function connectWs() {
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(`${proto}//${location.host}/ws`);
     ws.onmessage = (ev) => {
+      wsMessagesSinceLast += 1;
       try {
         const data = JSON.parse(ev.data);
+        const t0 = performance.now();
         renderAll(data);
+        lastRenderMs = Math.round((performance.now() - t0) * 10) / 10;
       } catch (err) {
         console.error("WS parse error", err);
       }
@@ -2097,4 +2138,5 @@
 
   api("/api/state").then(renderAll).catch(console.error);
   connectWs();
+  startClientDiag();
 })();
