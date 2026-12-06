@@ -20,6 +20,7 @@ from .gamedata import (
     SkillCard,
     normalize_enchantment,
 )
+from .i18n import tr
 from .log_watcher import OwnedItem
 
 TIER_BONUS = {
@@ -78,15 +79,28 @@ PRODUCER_PAIRS = [
     ("Ammo", "Ammo"),
 ]
 
-MODE_NL = {
-    "Neighbor": "naast",
-    "LeftCard": "rechts van",
-    "RightCard": "links van",
-    "AllLeftCards": "rechts van",
-    "AllRightCards": "links van",
-    "LeftMostCard": "uiterst links",
-    "RightMostCard": "uiterst rechts",
-}
+_POSITION_MODES = (
+    "Neighbor",
+    "LeftCard",
+    "RightCard",
+    "AllLeftCards",
+    "AllRightCards",
+    "LeftMostCard",
+    "RightMostCard",
+)
+
+
+def _mode_label(mode: str, default: str | None = None) -> str:
+    """Taalafhankelijke omschrijving van een positionele target-mode."""
+    if mode in _POSITION_MODES:
+        return tr(f"pos.{mode}")
+    return default if default is not None else tr("pos.default")
+
+
+def _set_verdict(rec: dict[str, Any], key: str, level: str) -> None:
+    """Zet het vertaalde verdict plus een taalonafhankelijk niveau (best/strong/situational/skip)."""
+    rec["verdict"] = tr(key)
+    rec["verdict_level"] = level
 
 
 def card_matches_condition(
@@ -379,7 +393,7 @@ def _targets_for_rule(
 
 def _describe_rule_effect(rule: PositionalRule) -> str:
     if rule.role == "trigger":
-        return "triggert op buur/positie"
+        return tr("effect.trigger")
     at = rule.action_type
     if at == "TActionCardCharge":
         return "Charge"
@@ -390,10 +404,10 @@ def _describe_rule_effect(rule: PositionalRule) -> str:
     if at == "TActionCardFlyingStart":
         return "Flying"
     if rule.attribute == "CooldownMax":
-        return "Cooldown-reductie" if rule.polarity > 0 else "Cooldown-verhoging"
+        return tr("effect.cooldown_reduction") if rule.polarity > 0 else tr("effect.cooldown_increase")
     if rule.attribute:
         return f"{rule.attribute} {'buff' if rule.polarity > 0 else 'debuff'}"
-    return "synergie"
+    return tr("effect.synergy")
 
 
 def _skill_target_index(
@@ -702,7 +716,7 @@ def _explain_order(
         o1, c1 = order[i]
         o2, c2 = order[i + 1]
         if _has_neighbor_self_charge(c1) and _has_neighbor_self_charge(c2):
-            msg = f"🔥 Charge-loop: plaats {_disp(o1)} en {_disp(o2)} direct naast elkaar zodat ze elkaar continu chargen"
+            msg = tr("explain.charge_loop", a=_disp(o1), b=_disp(o2))
             if msg not in seen:
                 seen.add(msg)
                 notes.append(msg)
@@ -718,9 +732,9 @@ def _explain_order(
                 idx = _skill_target_index(order, rule)
                 if idx is None:
                     continue
-                side = "links" if rule.target_mode == "LeftMostCard" else "rechts"
+                side_key = "explain.skill_leftmost" if rule.target_mode == "LeftMostCard" else "explain.skill_rightmost"
                 effect = _describe_rule_effect(rule)
-                msg = f"✨ Skill {sk.title}: zet {_disp(order[idx][0])} uiterst {side} ({effect})"
+                msg = tr(side_key, skill=sk.title, item=_disp(order[idx][0]), effect=effect)
                 if msg not in seen:
                     seen.add(msg)
                     notes.append(msg)
@@ -733,7 +747,7 @@ def _explain_order(
                     if card_matches_condition(c, srule.condition, o.tier)
                 )
                 if cnt > 0:
-                    msg = f"✨ Skill {sk.title}: versterkt {cnt} item(s) op je bord"
+                    msg = tr("explain.skill_section", skill=sk.title, count=cnt)
                     if msg not in seen:
                         seen.add(msg)
                         notes.append(msg)
@@ -758,13 +772,13 @@ def _explain_order(
                 continue
             effect = _describe_rule_effect(rule)
             if rule.target_mode == "LeftMostCard":
-                msg = f"{_disp(owned_i)} activeert op {matched_names[0]} (uiterst links → {effect})"
+                msg = tr("explain.activates_leftmost", item=_disp(owned_i), target=matched_names[0], effect=effect)
             elif rule.target_mode == "RightMostCard":
-                msg = f"{_disp(owned_i)} activeert op {matched_names[0]} (uiterst rechts → {effect})"
+                msg = tr("explain.activates_rightmost", item=_disp(owned_i), target=matched_names[0], effect=effect)
             else:
-                rel = MODE_NL.get(rule.target_mode, "bij")
+                rel = _mode_label(rule.target_mode)
                 targets_str = " & ".join(dict.fromkeys(matched_names))
-                msg = f"Zet {_disp(owned_i)} {rel} {targets_str} ({effect})"
+                msg = tr("explain.place_relative", item=_disp(owned_i), relation=rel, targets=targets_str, effect=effect)
             if msg not in seen:
                 seen.add(msg)
                 notes.append(msg)
@@ -774,16 +788,16 @@ def _explain_order(
             continue
         spec = c_e.enchantments.get(o_e.enchantment)
         if spec and spec.tags:
-            detail = f"geeft tag {', '.join(spec.tags)}"
+            detail = tr("explain.ench_gives_tag", tags=", ".join(spec.tags))
         elif spec and spec.produces:
-            detail = f"geeft {', '.join(sorted(spec.produces))}-synergie"
+            detail = tr("explain.ench_gives_synergy", produces=", ".join(sorted(spec.produces)))
         elif spec and spec.adds_multicast > 0:
             detail = "+1 Multicast"
         elif spec and spec.tooltips:
             detail = spec.tooltips[0]
         else:
-            detail = "actieve enchantment"
-        msg = f"🔮 {o_e.enchantment} op {o_e.title}: {detail}"
+            detail = tr("explain.ench_active")
+        msg = tr("explain.enchantment", enchantment=o_e.enchantment, item=o_e.title, detail=detail)
         if msg not in seen:
             seen.add(msg)
             notes.append(msg)
@@ -807,14 +821,14 @@ def _explain_order(
                     c_s.wants_heated
                     or ("Heated" in c_s.references or "HeatedReference" in c_s.hidden_tags)
                 ):
-                    msg = f"{lbl} (Vak {slot_idx + 1}): zet {o_s.title} hier voor Heated-synergie"
+                    msg = tr("explain.slot_heated", label=lbl, slot=slot_idx + 1, item=o_s.title)
                 elif eff == "Chilled" and (
                     c_s.wants_chilled
                     or ("Chilled" in c_s.references or "ChilledReference" in c_s.hidden_tags)
                 ):
-                    msg = f"{lbl} (Vak {slot_idx + 1}): zet {o_s.title} hier voor Chilled-synergie"
+                    msg = tr("explain.slot_chilled", label=lbl, slot=slot_idx + 1, item=o_s.title)
                 elif eff.startswith("Note_") and c_s.cooldown_ms > 0 and _card_matches_note(c_s, eff):
-                    msg = f"{lbl} (Vak {slot_idx + 1}): {o_s.title} krijgt cooldown-reductie"
+                    msg = tr("explain.slot_note", label=lbl, slot=slot_idx + 1, item=o_s.title)
                 else:
                     continue
                 if msg not in seen:
@@ -823,9 +837,7 @@ def _explain_order(
 
     if non_combat_stash:
         econ_names = ", ".join(dict.fromkeys(o.title for o, _ in non_combat_stash))
-        notes.append(
-            f"Economy-items in stash gehouden (geen gevechtswaarde op het bord): {econ_names}"
-        )
+        notes.append(tr("explain.economy_stash", items=econ_names))
     return notes[:12]
 
 
@@ -1139,15 +1151,15 @@ def optimize_placement(
     moved_to_stash = [o.title for o, _ in stashed if o.section == "Player"]
     if moved_to_board and moved_to_stash:
         swap_suggestions.append(
-            f"Wissel: zet {', '.join(moved_to_board)} op het bord en verplaats {', '.join(moved_to_stash)} naar de stash."
+            tr("swap.both", to_board=", ".join(moved_to_board), to_stash=", ".join(moved_to_stash))
         )
     elif moved_to_board:
         swap_suggestions.append(
-            f"Plaats {', '.join(moved_to_board)} vanuit de stash op het bord."
+            tr("swap.to_board", to_board=", ".join(moved_to_board))
         )
     elif moved_to_stash:
         swap_suggestions.append(
-            f"Verplaats {', '.join(moved_to_stash)} naar de stash (niet-combat/zwakker)."
+            tr("swap.to_stash", to_stash=", ".join(moved_to_stash))
         )
 
     return {
@@ -1318,12 +1330,12 @@ def recommend_offers(
         reasons: list[str] = []
         raw_points = 0.0
         if sim_ench:
-            reasons.append(f"Met {sim_ench}-enchantment")
+            reasons.append(tr("offer.with_enchant", enchantment=sim_ench))
 
         is_upgrade = tid in owned_ids
         if is_upgrade:
             raw_points += 28.0
-            reasons.append("Upgrade voor een item dat je al hebt!")
+            reasons.append(tr("offer.upgrade_owned"))
 
         sim_item = OwnedItem(
             instance_id=f"sim_{idx}_{tid[:6]}",
@@ -1351,9 +1363,9 @@ def recommend_offers(
 
         raw_points += max(-10.0, delta) * 1.15
         if delta >= 12.0 and not is_upgrade:
-            reasons.append(f"Sterke bord-synergie (+{delta:.0f} synergie-score)")
+            reasons.append(tr("offer.strong_synergy", delta=f"{delta:.0f}"))
         elif delta >= 5.0 and not is_upgrade:
-            reasons.append(f"Past goed bij je huidige bord (+{delta:.0f})")
+            reasons.append(tr("offer.fits_board", delta=f"{delta:.0f}"))
 
         in_prog_hits = [
             b for b in in_progress_builds if tid in (b.get("item_ids") or [])
@@ -1366,14 +1378,14 @@ def recommend_offers(
                 (b.get("archetype") or b.get("title") or "Meta Build")
                 for b in in_prog_hits[:2]
             )
-            reasons.append(f"Sluit aan op lopende meta-build: {b_names}")
+            reasons.append(tr("offer.meta_in_progress", builds=b_names))
         elif meta_hits:
             raw_points += min(12.0, len(meta_hits) * 2.5)
-            reasons.append(f"Veelgebruikt in {len(meta_hits)}x 10-win builds")
+            reasons.append(tr("offer.meta_common", count=len(meta_hits)))
 
         if hero_clean and card.heroes and hero_clean not in card.heroes and "Common" not in card.heroes:
             raw_points -= 8.0
-            reasons.append(f"Off-hero item ({', '.join(card.heroes)})")
+            reasons.append(tr("offer.off_hero", heroes=", ".join(card.heroes)))
         elif hero_clean and hero_clean in card.heroes:
             raw_points += 4.0
 
@@ -1390,7 +1402,7 @@ def recommend_offers(
                     matched_skills.append(sk.title)
             if matched_skills:
                 reasons.append(
-                    f"Versterkt door skill: {', '.join(dict.fromkeys(matched_skills[:3]))}"
+                    tr("offer.boosted_by_skill", skills=", ".join(dict.fromkeys(matched_skills[:3])))
                 )
 
         on_new_board = any(
@@ -1404,16 +1416,16 @@ def recommend_offers(
             and any(b["instance_id"] == it["instance_id"] for b in baseline["recommended_board"])
         ]
         if on_new_board and swapped_out:
-            reasons.append(f"Vervangt {', '.join(swapped_out)} op bord")
+            reasons.append(tr("offer.replaces", items=", ".join(swapped_out)))
         elif not on_new_board and not is_upgrade:
             if not card.is_combat_item:
-                reasons.append("Economy/stash item (helpt buiten gevechten)")
+                reasons.append(tr("offer.economy_stash"))
             else:
                 raw_points -= 6.0
-                reasons.append("Komt nu in stash (bord zit vol of lagere waarde)")
+                reasons.append(tr("offer.to_stash"))
 
         if not reasons:
-            reasons.append("Neutrale vulling voor je pool")
+            reasons.append(tr("offer.neutral"))
 
         norm_score = max(0, min(100, round(32 + raw_points * 1.15)))
 
@@ -1444,13 +1456,13 @@ def recommend_offers(
     for rank, r in enumerate(results, start=1):
         r["rank"] = rank
         if rank == 1 and r["score"] >= 55:
-            r["verdict"] = "Beste keuze"
+            _set_verdict(r, "verdict.best", "best")
         elif r["score"] >= 60:
-            r["verdict"] = "Sterke optie"
+            _set_verdict(r, "verdict.strong", "strong")
         elif r["score"] >= 40:
-            r["verdict"] = "Situationeel"
+            _set_verdict(r, "verdict.situational", "situational")
         else:
-            r["verdict"] = "Overslaan"
+            _set_verdict(r, "verdict.skip", "skip")
     return results
 
 
@@ -1522,7 +1534,7 @@ def recommend_skills(
         for pr in sk.positional_rules:
             if not pr.is_combat or pr.polarity <= 0:
                 continue
-            pos_modes.append(MODE_NL.get(pr.target_mode, pr.target_mode))
+            pos_modes.append(_mode_label(pr.target_mode, pr.target_mode))
             for c, tier in board_cards:
                 if card_matches_condition(c, pr.condition, tier):
                     pos_matched_cards.add(c.title)
@@ -1542,20 +1554,24 @@ def recommend_skills(
 
         reasons: list[str] = []
         if already_owned:
-            reasons.append("Je hebt deze skill al (upgrade niet dubbel nodig)")
+            reasons.append(tr("skill.already_owned"))
         if board_delta >= 2.0:
-            reasons.append(f"+{board_delta:.1f} bordscore met optimale plaatsing")
+            reasons.append(tr("skill.board_delta", delta=f"{board_delta:.1f}"))
         if sec_matched_cards:
             sample = ", ".join(sorted(sec_matched_cards)[:3])
-            reasons.append(f"Versterkt {len(sec_matched_cards)} bord-item(s): {sample}")
+            reasons.append(tr("skill.boosts_items", count=len(sec_matched_cards), sample=sample))
         if pos_matched_cards:
             reasons.append(
-                f"Positie-skill ({', '.join(dict.fromkeys(pos_modes[:2]))}): werkt op {', '.join(sorted(pos_matched_cards)[:2])}"
+                tr(
+                    "skill.positional",
+                    modes=", ".join(dict.fromkeys(pos_modes[:2])),
+                    items=", ".join(sorted(pos_matched_cards)[:2]),
+                )
             )
         if sk.starting_tier in ("Gold", "Diamond", "Legendary"):
-            reasons.append(f"Sterke start-tier: {sk.starting_tier}")
+            reasons.append(tr("skill.strong_start_tier", tier=sk.starting_tier))
         if not reasons:
-            reasons.append("Algemene skill (weinig directe overlap met je huidige bord)")
+            reasons.append(tr("skill.generic"))
 
         results.append(
             {
@@ -1578,13 +1594,13 @@ def recommend_skills(
     for rank, r in enumerate(results, start=1):
         r["rank"] = rank
         if r["score"] >= 74:
-            r["verdict"] = "Beste keuze"
+            _set_verdict(r, "verdict.best", "best")
         elif r["score"] >= 56:
-            r["verdict"] = "Sterke optie"
+            _set_verdict(r, "verdict.strong", "strong")
         elif r["score"] >= 38:
-            r["verdict"] = "Situationeel"
+            _set_verdict(r, "verdict.situational", "situational")
         else:
-            r["verdict"] = "Overslaan"
+            _set_verdict(r, "verdict.skip", "skip")
     return results
 
 
@@ -1657,10 +1673,10 @@ def recommend_encounters(
             if board_cnt > 0:
                 add = min(14.0, board_cnt * 7.0)
                 tag_pts += add
-                reasons.append(f"Matcht met {board_cnt} {tg}-item(s) op je bord")
+                reasons.append(tr("enc.matches_tag", count=board_cnt, tag=tg))
             if tg in skill_wanted_tags:
                 tag_pts += 6.0
-                reasons.append(f"Ondersteunt je actieve {tg}-skill")
+                reasons.append(tr("enc.supports_skill", tag=tg))
             meta_for_tag = [
                 c.title
                 for c in missing_meta_cards
@@ -1668,7 +1684,7 @@ def recommend_encounters(
             ]
             if meta_for_tag:
                 tag_pts += min(12.0, len(meta_for_tag) * 6.0)
-                reasons.append(f"Kans op gezochte meta-items: {', '.join(meta_for_tag[:2])}")
+                reasons.append(tr("enc.meta_chance", items=", ".join(meta_for_tag[:2])))
         score += min(28.0, tag_pts)
 
         # 2. Size fit
@@ -1676,25 +1692,25 @@ def recommend_encounters(
             meta_for_size = [c.title for c in missing_meta_cards if c.size == sz]
             if meta_for_size:
                 score += 8.0
-                reasons.append(f"Zoekt {sz} meta-items (o.a. {', '.join(meta_for_size[:2])})")
+                reasons.append(tr("enc.seeks_size", size=sz, items=", ".join(meta_for_size[:2])))
             if sz == "Large" and max_slots <= 4 and free_slots < 3:
                 score -= 12.0
-                reasons.append("Let op: bord is nog klein (4 slots) voor Large items")
+                reasons.append(tr("enc.small_board"))
             elif sz == "Small" and free_slots == 1:
                 score += 6.0
-                reasons.append("Past direct in je laatste vrije slot")
+                reasons.append(tr("enc.fits_last_slot"))
 
         # 3. Skill vendor
         if enc.is_skill_vendor:
             if len(active_skills or []) < 4:
                 score += 16.0
-                reasons.append("Vroege/extra skill-kans geeft veel waarde")
+                reasons.append(tr("enc.early_skill"))
             else:
                 score += 8.0
-                reasons.append("Extra skill-optie")
+                reasons.append(tr("enc.extra_skill"))
             if hero_clean and hero_clean.lower() in enc.description.lower():
                 score += 10.0
-                reasons.append(f"Specifieke {hero_clean}-skills")
+                reasons.append(tr("enc.hero_skills", hero=hero_clean))
 
         # 4. Upgrade / Enchant pedestal
         upg_spec = parse_upgrade_spec(enc.title, enc.description, enc.card_type)
@@ -1714,14 +1730,20 @@ def recommend_encounters(
                 diff_txt = f" ({top_u['stat_changes'][0]})" if top_u["stat_changes"] else ""
                 reasons.insert(
                     0,
-                    f"Beste doelwit: {top_u['title']} ({top_u['current_tier']} → {top_u['next_tier']}{diff_txt})",
+                    tr(
+                        "enc.best_upgrade_target",
+                        title=top_u["title"],
+                        current=top_u["current_tier"],
+                        next=top_u["next_tier"],
+                        diff=diff_txt,
+                    ),
                 )
                 score += 24.0 if (top_u["score"] >= 68 or day >= 4) else 18.0
                 if top_u.get("move_leftmost_hint"):
-                    reasons.append(f"Zet {top_u['title']} meest links op je bord")
+                    reasons.append(tr("enc.put_leftmost", item=top_u["title"]))
             else:
                 score -= 22.0
-                reasons.insert(0, "Geen geschikt item in bezit om te upgraden")
+                reasons.insert(0, tr("enc.no_upgrade_target"))
         elif (tf_spec := parse_transform_spec(enc.title, enc.description)) is not None:
             upg_spec = tf_spec
             upg_recs = recommend_transforms(
@@ -1731,33 +1753,38 @@ def recommend_encounters(
                 top_t = upg_recs[0]
                 reasons.insert(
                     0,
-                    f"Beste doelwit om te transformeren: {top_t['title']} ({top_t['current_tier']}, {top_t['size']})",
+                    tr(
+                        "enc.best_transform_target",
+                        title=top_t["title"],
+                        tier=top_t["current_tier"],
+                        size=top_t["size"],
+                    ),
                 )
                 score += 16.0 if top_t["score"] >= 55 else 0.0
                 if top_t.get("move_leftmost_hint"):
-                    reasons.append(f"Zet {top_t['title']} meest links op je bord")
+                    reasons.append(tr("enc.put_leftmost", item=top_t["title"]))
             else:
                 score -= 22.0
-                reasons.insert(0, "Geen geschikt item in bezit om te transformeren")
+                reasons.insert(0, tr("enc.no_transform_target"))
         elif enc.is_upgrade_or_enchant:
             if low_tier_combat >= 2:
                 score += 24.0 if day >= 5 else 18.0
-                reasons.append(f"Kan {low_tier_combat} Bronze/Silver combat-item(s) sterker maken")
+                reasons.append(tr("enc.low_tier_combat", count=low_tier_combat))
             else:
                 score += 6.0
-                reasons.append("Upgrade/Enchant-optie")
+                reasons.append(tr("enc.upgrade_enchant"))
 
         # 5. Economy / XP / Max Health events
         econ_tags = {"Gold", "Income", "XP"}
         if any(t in enc.focus_tags for t in econ_tags):
             score += 14.0 if day <= 4 else 6.0
-            reasons.append("Snelle economy / XP-groei")
+            reasons.append(tr("enc.economy_xp"))
         if "Max Health" in enc.focus_tags:
             score += 12.0 if day >= 5 else 6.0
-            reasons.append("Extra Max Health voor langere gevechten")
+            reasons.append(tr("enc.max_health"))
 
         if not reasons:
-            reasons.append(enc.description or "Algemene shop / encounter keuze")
+            reasons.append(enc.description or tr("enc.generic"))
 
         norm_score = max(0, min(100, round(score)))
         results.append(
@@ -1784,13 +1811,13 @@ def recommend_encounters(
     for rank, r in enumerate(results, start=1):
         r["rank"] = rank
         if r["score"] >= 72:
-            r["verdict"] = "Beste keuze"
+            _set_verdict(r, "verdict.best", "best")
         elif r["score"] >= 55:
-            r["verdict"] = "Sterke optie"
+            _set_verdict(r, "verdict.strong", "strong")
         elif r["score"] >= 40:
-            r["verdict"] = "Situationeel"
+            _set_verdict(r, "verdict.situational", "situational")
         else:
-            r["verdict"] = "Overslaan"
+            _set_verdict(r, "verdict.skip", "skip")
     return results
 
 
@@ -1853,7 +1880,7 @@ def parse_upgrade_spec(
 
     parts: list[str] = []
     if is_leftmost:
-        parts.append("meest linkse")
+        parts.append(tr("spec.leftmost"))
     if len(allowed_tiers) == 1:
         parts.append(f"{allowed_tiers[0]}-")
     elif allowed_tiers == ["Bronze", "Silver"]:
@@ -1863,9 +1890,9 @@ def parse_upgrade_spec(
     if required_tags:
         parts.append("/".join(required_tags))
     if requires_no_cooldown:
-        parts.append("passief")
+        parts.append(tr("spec.passive"))
     scope = " ".join(p for p in parts if p).replace("- ", "-")
-    label = f"Upgrade {scope} item".strip() if scope else "Upgrade een item"
+    label = tr("spec.upgrade_scoped", scope=scope).strip() if scope else tr("spec.upgrade_any")
 
     return {
         "allowed_tiers": allowed_tiers,
@@ -1893,7 +1920,7 @@ def parse_transform_spec(title: str, description: str) -> dict[str, Any] | None:
         size = ""
     else:
         return None
-    label = f"Transformeer meest linkse {size + '-' if size else ''}item"
+    label = tr("spec.transform", size=f"{size}-" if size else "")
     return {
         "mode": "transform",
         "allowed_tiers": ["Bronze", "Silver", "Gold", "Diamond"],
@@ -1965,12 +1992,12 @@ def recommend_transforms(
         if in_prog_hits:
             keep += min(24.0, 14.0 + len(in_prog_hits) * 3.5)
             b_name = in_prog_hits[0].get("archetype") or in_prog_hits[0].get("title") or "Meta Build"
-            reasons.append(f"Kern-item in lopende meta-build ({b_name}): liever houden")
+            reasons.append(tr("transform.core_keep", build=b_name))
         elif meta_hits:
             keep += min(10.0, len(meta_hits) * 2.0)
-            reasons.append(f"Gebruikt in {len(meta_hits)}x 10-win builds")
+            reasons.append(tr("transform.used_in", count=len(meta_hits)))
         else:
-            reasons.append("Niet in je meta-builds")
+            reasons.append(tr("transform.not_in_meta"))
 
         if skills and any(
             r.is_combat and r.polarity > 0 and card_matches_condition(card, r.condition, it.tier)
@@ -1978,12 +2005,12 @@ def recommend_transforms(
             for r in sk.positional_rules
         ):
             keep += 6.0
-            reasons.append("Synergie met je skills")
+            reasons.append(tr("transform.skill_synergy"))
 
         if not card.is_combat_item:
-            reasons.append("Economy-item: weinig gevechtswaarde")
+            reasons.append(tr("transform.economy"))
         if it.enchantment or card.active_enchantment:
-            reasons.append(f"Let op: verliest {it.enchantment or card.active_enchantment}-enchantment")
+            reasons.append(tr("transform.loses_enchant", enchantment=it.enchantment or card.active_enchantment))
 
         raw_points = 72.0 - keep * 1.2
         if it.section != "Player":
@@ -1991,10 +2018,10 @@ def recommend_transforms(
 
         move_leftmost_hint = False
         if it.section == "Player" and it.instance_id == current_leftmost_id:
-            reasons.insert(0, "✓ Staat al meest links op je bord")
+            reasons.insert(0, tr("leftmost.already"))
         else:
             move_leftmost_hint = True
-            reasons.insert(0, "⚠️ Zet dit item eerst meest links op je bord")
+            reasons.insert(0, tr("leftmost.move_first"))
 
         norm_score = max(0, min(100, round(raw_points)))
         results.append(
@@ -2022,13 +2049,13 @@ def recommend_transforms(
     for rank, r in enumerate(results, start=1):
         r["rank"] = rank
         if r["score"] >= 72:
-            r["verdict"] = "Beste doelwit"
+            _set_verdict(r, "verdict.best_target", "best")
         elif r["score"] >= 55:
-            r["verdict"] = "Goed doelwit"
+            _set_verdict(r, "verdict.good_target", "strong")
         elif r["score"] >= 40:
-            r["verdict"] = "Twijfelgeval"
+            _set_verdict(r, "verdict.doubtful_target", "situational")
         else:
-            r["verdict"] = "Liever houden"
+            _set_verdict(r, "verdict.keep", "skip")
     return results
 
 
@@ -2102,9 +2129,9 @@ def _compute_tier_stat_changes(
             gain_score += min(12.0, ((nv - cv) / 1000.0) * weight)
 
     target_fields: tuple[tuple[str, str], ...] = (
-        ("HasteTargets", "⚡ Haste doelen"),
-        ("SlowTargets", "🕸️ Slow doelen"),
-        ("FreezeTargets", "❄️ Freeze doelen"),
+        ("HasteTargets", tr("stat.haste_targets")),
+        ("SlowTargets", tr("stat.slow_targets")),
+        ("FreezeTargets", tr("stat.freeze_targets")),
     )
     for key, lbl in target_fields:
         cv = _valid(cur_attrs.get(key))
@@ -2146,7 +2173,7 @@ def recommend_upgrades(
         "required_hero": "",
         "requires_no_cooldown": False,
         "is_leftmost": False,
-        "label": "Upgrade een item",
+        "label": tr("spec.upgrade_any"),
     }
     allowed_tiers = set(eff_spec.get("allowed_tiers") or ("Bronze", "Silver", "Gold"))
     req_tags = set(eff_spec.get("required_tags") or [])
@@ -2217,14 +2244,14 @@ def recommend_upgrades(
         reasons: list[str] = []
 
         if stat_changes:
-            reasons.append("Groei: " + " · ".join(stat_changes[:3]))
+            reasons.append(tr("upgrade.growth", changes=" · ".join(stat_changes[:3])))
 
         if it.section == "Player":
             raw_points += 16.0
-            reasons.append("Staat actief op je bord")
+            reasons.append(tr("upgrade.on_board"))
         else:
             raw_points -= 4.0
-            reasons.append("Ligt in je stash (plaats na upgrade of verkoop minder)")
+            reasons.append(tr("upgrade.in_stash"))
 
         in_prog_hits = [
             b for b in in_progress_builds if it.template_id in (b.get("item_ids") or [])
@@ -2235,23 +2262,23 @@ def recommend_upgrades(
         if in_prog_hits:
             raw_points += min(18.0, 9.0 + len(in_prog_hits) * 3.5)
             b_name = in_prog_hits[0].get("archetype") or in_prog_hits[0].get("title") or "Meta Build"
-            reasons.append(f"Kern-item in lopende meta-build ({b_name})")
+            reasons.append(tr("upgrade.core", build=b_name))
         elif meta_hits:
             raw_points += min(10.0, len(meta_hits) * 2.0)
-            reasons.append(f"Gebruikt in {len(meta_hits)}x 10-win builds")
+            reasons.append(tr("transform.used_in", count=len(meta_hits)))
 
         if card.has_scaling or card.has_self_charge_trigger:
             raw_points += 10.0
-            reasons.append("Schaalt sterk mee op hogere tier")
+            reasons.append(tr("upgrade.scales"))
 
         ench = it.enchantment or card.active_enchantment
         if ench:
             raw_points += 6.0
-            reasons.append(f"Heeft {ench}-enchantment")
+            reasons.append(tr("upgrade.has_enchant", enchantment=ench))
 
         if not card.is_combat_item:
             raw_points -= 18.0
-            reasons.append("Economy-item (lagere gevechts-prioriteit)")
+            reasons.append(tr("upgrade.economy"))
 
         if skills:
             matched_sk = [
@@ -2264,15 +2291,15 @@ def recommend_upgrades(
             ]
             if matched_sk:
                 raw_points += 4.0
-                reasons.append(f"Synergie met skill {matched_sk[0]}")
+                reasons.append(tr("upgrade.skill_synergy", skill=matched_sk[0]))
 
         move_leftmost_hint = False
         if is_leftmost:
             if it.section == "Player" and it.instance_id == current_leftmost_id:
-                reasons.append("✓ Staat al meest links op je bord")
+                reasons.append(tr("leftmost.already"))
             else:
                 move_leftmost_hint = True
-                reasons.append("⚠️ Zet dit item eerst meest links op je bord")
+                reasons.append(tr("leftmost.move_first"))
 
         norm_score = max(0, min(100, round(raw_points)))
         results.append(
@@ -2303,13 +2330,13 @@ def recommend_upgrades(
     for rank, r in enumerate(results, start=1):
         r["rank"] = rank
         if r["score"] >= 72:
-            r["verdict"] = "Beste upgrade"
+            _set_verdict(r, "verdict.best_upgrade", "best")
         elif r["score"] >= 55:
-            r["verdict"] = "Sterke upgrade"
+            _set_verdict(r, "verdict.strong_upgrade", "strong")
         elif r["score"] >= 40:
-            r["verdict"] = "Goede optie"
+            _set_verdict(r, "verdict.good_option", "situational")
         else:
-            r["verdict"] = "Lage prioriteit"
+            _set_verdict(r, "verdict.low_priority", "skip")
     return results
 
 
@@ -2386,7 +2413,7 @@ def build_upgrade_advice(
         "trigger_source": trigger_source,
         "trigger_title": trigger_title,
         "trigger_description": trigger_desc,
-        "label": spec.get("label") or "Upgrade een item",
+        "label": spec.get("label") or tr("spec.upgrade_any"),
         "is_leftmost": bool(spec.get("is_leftmost")),
         "recommendations": recs,
     }

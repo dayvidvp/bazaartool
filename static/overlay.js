@@ -4,11 +4,12 @@
 
   let latestData = null;
   let activeTab = "choices";
-  let userPinnedTab = false;
   let boardMode = "opt"; // "opt" | "cur"
   let statsMode = "latest"; // "latest" | "run"
   let lastCombatId = "";
   let lastCombatPhase = "";
+  let inFight = false;
+  let autoTabInitialized = false;
   let lastBattleRenderKey = "";
   let lastStatsRenderKey = "";
   let isCollapsed = false;
@@ -98,7 +99,6 @@
 
   function setTab(tabName, fromUser = false) {
     activeTab = tabName;
-    if (fromUser) userPinnedTab = true;
     document.querySelectorAll(".tab").forEach((btn) => {
       const isSel = btn.dataset.tab === tabName;
       btn.classList.toggle("active", isSel);
@@ -224,19 +224,6 @@
       badge.hidden = true;
     }
 
-    const sig = [
-      ...itemRecs.map((r) => r.template_id),
-      ...skillRecs.map((s) => s.template_id),
-      ...encRecs.map((e) => e.template_id),
-      ...(upgAdvice.active
-        ? [`upg:${upgAdvice.trigger_title || ""}:${upgRecs.slice(0, 3).map((u) => u.instance_id).join(",")}`]
-        : []),
-    ].join("|");
-    if (sig && sig !== lastChoiceSignature && !userPinnedTab) {
-      setTab("choices", false);
-    }
-    lastChoiceSignature = sig;
-
     $("choice-context-label").textContent =
       cctx.label || (st.stash_open ? t("ov.choices_stash_open") : t("ov.choices_waiting"));
 
@@ -254,7 +241,6 @@
 
     const list = $("choices-list");
     if (!totalChoices) {
-      lastChoiceSignature = "";
       list.innerHTML = `<div class="empty-box">${st.mono_active ? t("ov.choices_empty_mono") : t("ov.choices_empty_manual")}</div>`;
       return;
     }
@@ -888,13 +874,6 @@
     }
 
     const latestId = latest ? String(latest.id || "") : "";
-    if (!userPinnedTab) {
-      if ((isCombatPhase && lastCombatPhase !== st.phase) || (latestId && latestId !== lastCombatId)) {
-        setTab("battle", false);
-      }
-    }
-    lastCombatPhase = st.phase || "";
-    lastCombatId = latestId;
 
     const box = $("battle-content");
     if (!box) return;
@@ -1238,6 +1217,56 @@
     }
   }
 
+  function choiceSignature(data) {
+    const upgAdvice = data.upgrade_advice || {};
+    const upgRecs = upgAdvice.active ? upgAdvice.recommendations || [] : [];
+    return [
+      ...(data.recommendations || []).map((r) => r.template_id),
+      ...(data.skill_recommendations || []).map((s) => s.template_id),
+      ...(data.encounter_recommendations || []).map((e) => e.template_id),
+      ...(upgAdvice.active
+        ? [`upg:${upgAdvice.trigger_title || ""}:${upgRecs.slice(0, 3).map((u) => u.instance_id).join(",")}`]
+        : []),
+    ].join("|");
+  }
+
+  // Detecteert fase-overgangen (keuze → choices, combat start → battle,
+  // combat einde → stats). Er wordt alleen bij een overgang geswitcht, dus een
+  // handmatige tabklik blijft staan tot de volgende overgang. Per payload hooguit
+  // één switch; een nieuwe keuze wint.
+  function autoSwitchTabs(data) {
+    const st = data.state || {};
+    const latest = (data.combat || {}).latest || null;
+    const latestId = latest ? String(latest.id || "") : "";
+    const phase = st.phase || "";
+    const isCombatPhase = phase === "CombatState" || phase === "PVPCombatState";
+    const sig = choiceSignature(data);
+
+    let target = null;
+    if (autoTabInitialized) {
+      if (isCombatPhase && phase !== lastCombatPhase) {
+        target = "battle";
+        inFight = true;
+      } else if (inFight && !isCombatPhase) {
+        // Fase verlaat combat: gevecht voorbij.
+        target = "stats";
+        inFight = false;
+      } else if (!inFight && !isCombatPhase && latestId && latestId !== lastCombatId) {
+        // Nieuw gevechtsresultaat zonder (gedetecteerde) combat-fase, bv. log-fallback.
+        target = "stats";
+      }
+      if (sig && sig !== lastChoiceSignature) target = "choices";
+    } else {
+      inFight = isCombatPhase;
+      autoTabInitialized = true;
+    }
+
+    lastCombatPhase = phase;
+    lastCombatId = latestId;
+    lastChoiceSignature = sig;
+    if (target && target !== activeTab) setTab(target, false);
+  }
+
   function renderAll(data) {
     latestData = data;
     if (window.I18n) {
@@ -1249,6 +1278,7 @@
       }
       renderLanguageButton(window.I18n.getLanguage());
     }
+    autoSwitchTabs(data);
     renderHeader(data);
     renderChoices(data);
     renderBattle(data);

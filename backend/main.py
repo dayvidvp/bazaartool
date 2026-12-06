@@ -29,10 +29,10 @@ from .config import (
 )
 from .gamedata import GameData
 from .hotkeys import HotkeyListener
-from .i18n import SUPPORTED_LANGUAGES, normalize_language, t
+from .i18n import SUPPORTED_LANGUAGES, set_language, t, tr
 from .icon_extractor import IconExtractor
 from .log_watcher import LogWatcher, RunState, min_slots_for_socket_span
-from .mono_manager import MonoCaptureManager, is_frida_available
+from .mono_manager import MonoCaptureManager, is_frida_available, status_label
 from .ocr_scanner import HoverScanController, OcrScanner, OcrWorker, list_monitors
 from .optimizer import (
     build_upgrade_advice,
@@ -152,7 +152,7 @@ class AppContext:
         self.hotkeys: HotkeyListener | None = None
         self.auto_scan_choices: bool = bool(self.settings.get("auto_scan_choices", True))
         self.mono_capture_enabled: bool = bool(self.settings.get("mono_capture_enabled", True))
-        self.language: str = normalize_language(self.settings.get("language"))
+        self.language: str = set_language(self.settings.get("language"))
         self._last_choice_seq: int = 0
         self._auto_scan_task: asyncio.Task[Any] | None = None
         self._broadcast_task: asyncio.Task[Any] | None = None
@@ -161,6 +161,7 @@ class AppContext:
         self._bg_tasks: list[asyncio.Task[Any]] = []
 
     def compute_payload(self) -> dict[str, Any]:
+        set_language(self.language)
         owned = self.state.all_owned_items()
         max_slots = self.state.effective_max_slots()
         active_skills = self.state.active_skill_cards()
@@ -254,7 +255,7 @@ class AppContext:
                         "frida_available": is_frida_available(),
                         "state": "disabled",
                         "level": "info",
-                        "label": "Memory uit",
+                        "label": status_label("disabled")[1],
                         "detail": "",
                         "hooked_count": 0,
                         "snapshots_received": 0,
@@ -371,7 +372,7 @@ class AppContext:
             self.state.sync_stash_from_scan(stash_matches, replace=False)
             if not auto or not was_open:
                 self.state.add_event(
-                    f"[Stash] Stash open ({len(stash_matches)} herkend)"
+                    tr("event.stash_open", count=len(stash_matches))
                 )
             await self.broadcast_state()
             return []
@@ -425,7 +426,7 @@ class AppContext:
             prefix = "[Auto-Scan]" if auto else "[Scan]"
             self.state.add_event(f"{prefix} {' | '.join(parts)}")
         else:
-            self.state.add_event("[Scan] Geen items, skills of shops herkend op scherm")
+            self.state.add_event(tr("event.scan_none"))
         await self.broadcast_state()
         return new_items
 
@@ -464,7 +465,7 @@ class AppContext:
                     self.state.detected_stash_items = stash_matches
                     self.state.sync_stash_from_scan(stash_matches, replace=False)
                     self.state.add_event(
-                        f"[Auto-Stash] Stash geopend ({len(stash_matches)} herkend)"
+                        tr("event.auto_stash_opened", count=len(stash_matches))
                     )
                     await self.broadcast_state()
                 elif not opened and self.state.stash_open:
@@ -655,7 +656,7 @@ async def api_hover_toggle() -> dict[str, Any]:
 @app.get("/api/last-capture.png")
 async def api_last_capture():
     if not LAST_CAPTURE_PNG.exists():
-        raise HTTPException(status_code=404, detail="Nog geen screenshot gemaakt")
+        raise HTTPException(status_code=404, detail=tr("error.no_screenshot"))
     return FileResponse(
         LAST_CAPTURE_PNG,
         media_type="image/png",
@@ -668,7 +669,7 @@ async def api_item_icon(template_id: str):
     c = get_ctx()
     card = c.gamedata.get_item(template_id)
     if not card:
-        raise HTTPException(status_code=404, detail="Item niet gevonden")
+        raise HTTPException(status_code=404, detail=tr("error.item_not_found"))
     icon_path = await asyncio.to_thread(c.icon_extractor.get_or_extract_icon, card)
     if icon_path and icon_path.exists():
         return FileResponse(
@@ -688,7 +689,7 @@ async def api_skill_icon(skill_id: str):
     c = get_ctx()
     sk = c.gamedata.get_skill(skill_id)
     if not sk:
-        raise HTTPException(status_code=404, detail="Skill niet gevonden")
+        raise HTTPException(status_code=404, detail=tr("error.skill_not_found"))
     icon_path = await asyncio.to_thread(c.icon_extractor.get_or_extract_skill_icon, sk)
     if icon_path and icon_path.exists():
         return FileResponse(
@@ -778,7 +779,7 @@ async def api_set_language(body: LanguageRequest) -> dict[str, Any]:
             status_code=400,
             detail=t("error.invalid_language", c.language, language=body.language),
         )
-    c.language = lang
+    c.language = set_language(lang)
     c.settings["language"] = lang
     save_settings(c.settings)
     await c.broadcast_state()
@@ -848,7 +849,7 @@ async def api_add_offer(body: OfferAddRequest) -> dict[str, Any]:
         elif body.title:
             card = c.gamedata.get_item_by_title(body.title)
         if not card:
-            raise HTTPException(status_code=404, detail="Item niet gevonden")
+            raise HTTPException(status_code=404, detail=tr("error.item_not_found"))
         if body.replace:
             c.state.clear_offers()
         c.state.add_offer(
@@ -883,7 +884,7 @@ async def api_buy_offer(template_id: str) -> dict[str, Any]:
     used_slots = sum(it.slots for it in c.state.board)
     card = c.gamedata.get_item(template_id)
     if not card:
-        raise HTTPException(status_code=404, detail="Item niet gevonden")
+        raise HTTPException(status_code=404, detail=tr("error.item_not_found"))
     section = "Player" if used_slots + card.slots <= c.state.effective_max_slots() else "Storage"
     offer_ench = ""
     for o in c.state.offered_items:
@@ -906,7 +907,7 @@ async def api_add_owned(body: OwnedAddRequest) -> dict[str, Any]:
         enchantment=body.enchantment or "",
     )
     if not item:
-        raise HTTPException(status_code=404, detail="Item niet gevonden")
+        raise HTTPException(status_code=404, detail=tr("error.item_not_found"))
     await c.broadcast_state()
     return c.compute_payload()
 
@@ -920,7 +921,7 @@ async def api_patch_owned(instance_id: str, body: OwnedPatchRequest) -> dict[str
         tier=body.tier,
         enchantment=body.enchantment,
     ):
-        raise HTTPException(status_code=404, detail="Owned item niet gevonden")
+        raise HTTPException(status_code=404, detail=tr("error.owned_item_not_found"))
     await c.broadcast_state()
     return c.compute_payload()
 
@@ -951,7 +952,7 @@ async def api_add_skill(body: SkillAddRequest) -> dict[str, Any]:
     elif body.title:
         sk = c.gamedata.get_skill_by_title(body.title)
     if not sk:
-        raise HTTPException(status_code=404, detail="Skill niet gevonden")
+        raise HTTPException(status_code=404, detail=tr("error.skill_not_found"))
     c.state.add_manual_skill(sk.id)
     await c.broadcast_state()
     return c.compute_payload()
@@ -974,7 +975,7 @@ async def api_add_offered_skill(body: SkillAddRequest) -> dict[str, Any]:
     elif body.title:
         sk = c.gamedata.get_skill_by_title(body.title)
     if not sk:
-        raise HTTPException(status_code=404, detail="Skill niet gevonden")
+        raise HTTPException(status_code=404, detail=tr("error.skill_not_found"))
     if body.replace:
         c.state.clear_offered_skills()
     c.state.add_offered_skill(sk.id, source="manual", confidence=100.0)
@@ -995,7 +996,7 @@ async def api_pick_offered_skill(skill_id: str) -> dict[str, Any]:
     c = get_ctx()
     sk = c.gamedata.get_skill(skill_id)
     if not sk:
-        raise HTTPException(status_code=404, detail="Skill niet gevonden")
+        raise HTTPException(status_code=404, detail=tr("error.skill_not_found"))
     c.state.add_manual_skill(sk.id)
     c.state.remove_offered_skill(sk.id)
     await c.broadcast_state()
@@ -1011,7 +1012,7 @@ async def api_add_offered_encounter(body: EncounterAddRequest) -> dict[str, Any]
     elif body.title:
         enc = c.gamedata.get_encounter_by_title(body.title)
     if not enc:
-        raise HTTPException(status_code=404, detail="Shop / encounter niet gevonden")
+        raise HTTPException(status_code=404, detail=tr("error.encounter_not_found"))
     if body.replace:
         c.state.clear_offered_encounters()
     c.state.add_offered_encounter(enc.id, source="manual", confidence=100.0)
@@ -1039,7 +1040,7 @@ async def api_set_hero(body: HeroRequest) -> dict[str, Any]:
 async def api_load_prev_log() -> dict[str, Any]:
     c = get_ctx()
     if not PLAYER_PREV_LOG.exists():
-        raise HTTPException(status_code=404, detail="Player-prev.log niet gevonden")
+        raise HTTPException(status_code=404, detail=tr("error.prev_log_not_found"))
     assert c.log_watcher is not None
     c.log_watcher.load_file_snapshot(PLAYER_PREV_LOG, source="prev")
     await c.broadcast_state()
@@ -1050,7 +1051,7 @@ async def api_load_prev_log() -> dict[str, Any]:
 async def api_reset_run() -> dict[str, Any]:
     c = get_ctx()
     c.state.reset_run(source="manual", keep_hero=True)
-    c.state.add_event("[Handmatig] Bord gewist")
+    c.state.add_event(tr("event.manual_board_cleared"))
     await c.broadcast_state()
     return c.compute_payload()
 
@@ -1093,7 +1094,7 @@ async def api_apply_optimization() -> dict[str, Any]:
 async def api_set_slot_effect(body: SlotEffectRequest) -> dict[str, Any]:
     c = get_ctx()
     if not c.state.set_slot_effect(body.slot, body.effect):
-        raise HTTPException(status_code=400, detail="Ongeldig bordvak (moet 0 t/m 9 zijn)")
+        raise HTTPException(status_code=400, detail=tr("error.invalid_slot"))
     await c.broadcast_state()
     return c.compute_payload()
 
@@ -1117,7 +1118,7 @@ async def api_sync_stash() -> dict[str, Any]:
     if matches:
         c.state.sync_stash_from_scan(matches, replace=True)
     else:
-        c.state.add_event("[Stash-Sync] Geen stash-items herkend op hoofdscherm")
+        c.state.add_event(tr("event.stash_sync_none"))
     await c.broadcast_state()
     return c.compute_payload()
 
@@ -1128,7 +1129,7 @@ async def api_sync_board() -> dict[str, Any]:
     owned_ids = set(c.state.owned_template_ids())
     matches = await asyncio.to_thread(c.scanner.scan_board, c.state.hero, owned_ids)
     if not matches:
-        c.state.add_event("[Bord-Sync] Geen bord-items herkend op hoofdscherm")
+        c.state.add_event(tr("event.board_sync_none"))
         await c.broadcast_state()
         return c.compute_payload()
 
@@ -1177,7 +1178,7 @@ async def api_sync_board() -> dict[str, Any]:
     c.state.stash = new_stash
     c.state.positions_dirty = False
     c.state.add_event(
-        f"[Bord-Sync] {len(new_board)} bord-items gesynchroniseerd ({c.state.effective_max_slots()} slots)"
+        tr("event.board_synced", count=len(new_board), slots=c.state.effective_max_slots())
     )
     await c.broadcast_state()
     return c.compute_payload()
