@@ -238,6 +238,38 @@ def _get_cursor_pos() -> tuple[int, int]:
     return int(pt.x), int(pt.y)
 
 
+OCR_STARTUP_TIMEOUT_S = 20.0
+OCR_RESPONSE_TIMEOUT_S = 10.0
+
+
+def _readline_with_timeout(proc: subprocess.Popen[str], timeout: float) -> str:
+    """readline() on proc.stdout, killing proc if it takes longer than timeout.
+
+    Killing the process closes its stdout, which unblocks readline() so the
+    caller (holding the OCR lock) can never hang forever.
+    """
+    assert proc.stdout is not None
+    timed_out = threading.Event()
+
+    def _expire() -> None:
+        timed_out.set()
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+    timer = threading.Timer(timeout, _expire)
+    timer.daemon = True
+    timer.start()
+    try:
+        line = proc.stdout.readline()
+    finally:
+        timer.cancel()
+    if timed_out.is_set():
+        raise TimeoutError(f"OCR worker gaf geen antwoord binnen {timeout:.0f}s")
+    return line
+
+
 class OcrWorker:
     """Thread-safe persistent PowerShell Windows.Media.Ocr subprocess."""
 
@@ -264,13 +296,14 @@ class OcrWorker:
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            # stderr is never read; a PIPE could fill up and block PowerShell.
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             creationflags=creation_flags,
         )
         assert self._proc.stdout is not None
-        ready = self._proc.stdout.readline().strip()
+        ready = _readline_with_timeout(self._proc, OCR_STARTUP_TIMEOUT_S).strip()
         if ready != "READY":
             logger.warning("win_ocr.ps1 unexpected startup line: %s", ready)
 
@@ -285,7 +318,7 @@ class OcrWorker:
                     assert self._proc.stdout is not None
                     self._proc.stdin.write(abs_path + "\n")
                     self._proc.stdin.flush()
-                    raw = self._proc.stdout.readline().strip()
+                    raw = _readline_with_timeout(self._proc, OCR_RESPONSE_TIMEOUT_S).strip()
                     if not raw:
                         raise RuntimeError("Empty OCR response")
                     data = json.loads(raw)

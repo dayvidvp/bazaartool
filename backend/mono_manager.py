@@ -29,6 +29,14 @@ STATUS_META: dict[str, tuple[str, str]] = {
 }
 
 
+STREAM_LIMIT_BYTES = 16 * 1024 * 1024
+
+GRACEFUL_STOP_TIMEOUT_S = 6.0
+"""Time the worker gets after stdin EOF to unload the agent and detach from
+the game on its own. Killing it earlier leaves the agent injected without a
+clean Mono thread detach, which can crash the game."""
+
+
 def is_frida_available() -> bool:
     return importlib.util.find_spec("frida") is not None
 
@@ -203,6 +211,8 @@ class MonoCaptureManager:
             "stdin": asyncio.subprocess.PIPE,
             "stdout": asyncio.subprocess.PIPE,
             "stderr": asyncio.subprocess.PIPE,
+            # Snapshot/combat_sim lines can far exceed the 64 KB default.
+            "limit": STREAM_LIMIT_BYTES,
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -223,7 +233,12 @@ class MonoCaptureManager:
             return
         try:
             while True:
-                line_bytes = await proc.stdout.readline()
+                try:
+                    line_bytes = await proc.stdout.readline()
+                except ValueError as exc:
+                    # Line longer than the stream limit: asyncio drops it, keep reading.
+                    logger.warning("Mono worker regel te groot, overgeslagen: %s", exc)
+                    continue
                 if not line_bytes:
                     break
                 line = line_bytes.decode("utf-8", errors="replace")
@@ -257,29 +272,39 @@ class MonoCaptureManager:
 
     async def stop(self) -> None:
         self._stopping = True
-        for task in (self._reader_task, self._stderr_task):
-            if task is not None and not task.done():
-                task.cancel()
-        self._reader_task = None
-        self._stderr_task = None
-
         proc = self._proc
         self._proc = None
         if proc is not None and proc.returncode is None:
+            # 1) Ask the worker to exit (stdin EOF) and keep draining its
+            #    stdout/stderr meanwhile, so it can never block on a full pipe
+            #    while it unloads the agent and detaches from the game.
             try:
                 if proc.stdin is not None:
                     proc.stdin.close()
             except Exception:
                 pass
             try:
-                proc.terminate()
-                await asyncio.wait_for(proc.wait(), timeout=3.0)
-            except Exception:
+                await asyncio.wait_for(proc.wait(), timeout=GRACEFUL_STOP_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                logger.warning("Mono worker stopte niet binnen %.0fs; wordt beëindigd", GRACEFUL_STOP_TIMEOUT_S)
+                # 2) Last resort only.
                 try:
-                    proc.kill()
-                    await proc.wait()
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
                 except Exception:
-                    pass
+                    try:
+                        proc.kill()
+                        await proc.wait()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
+        for task in (self._reader_task, self._stderr_task):
+            if task is not None and not task.done():
+                task.cancel()
+        self._reader_task = None
+        self._stderr_task = None
 
         if not self.enabled:
             self._set_state("disabled", "", hooked_count=0)

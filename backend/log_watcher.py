@@ -1864,10 +1864,17 @@ class LogWatcher:
             return False
 
         changed = False
-        with self.log_path.open("r", encoding="utf-8", errors="ignore") as f:
+        # Read bytes and only consume complete lines: the game may still be
+        # writing the last line, which must be parsed whole on the next poll.
+        with self.log_path.open("rb") as f:
             f.seek(self._offset)
-            chunk = f.read()
-            self._offset = f.tell()
+            data = f.read()
+        end = data.rfind(b"\n")
+        if end < 0:
+            return False
+        complete = data[: end + 1]
+        self._offset += len(complete)
+        chunk = complete.decode("utf-8", errors="ignore")
 
         for line in chunk.splitlines():
             if self.state.process_line(line):

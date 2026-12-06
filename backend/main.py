@@ -299,10 +299,11 @@ class AppContext:
     async def on_mono_status_change(self) -> None:
         if not self.is_mono_live():
             self.state.mono_active = False
-        await self.broadcast_state()
+        # Coalesced: never run several full optimizer passes in parallel.
+        self.schedule_broadcast()
 
     async def on_log_change(self) -> None:
-        await self.broadcast_state()
+        self.schedule_broadcast()
         if not self.auto_scan_choices or self.state.source == "prev" or self.is_mono_live():
             return
         ctx_info = self.state.choice_context
