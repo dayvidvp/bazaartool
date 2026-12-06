@@ -309,14 +309,15 @@
 
     const renderUpgradeSectionHtml = () => {
       if (!upgAdvice.active) return "";
+      const isTransform = upgAdvice.mode === "transform";
       const headLabel = upgAdvice.label || "Upgrade een item";
       const trigTitle = upgAdvice.trigger_title ? `${escapeHtml(upgAdvice.trigger_title)} · ` : "";
-      let sec = `<div class="choice-section-title">⚒️ Upgrade-Advies: ${trigTitle}${escapeHtml(headLabel)}</div>`;
+      let sec = `<div class="choice-section-title">${isTransform ? "🔀 Transform-Advies" : "⚒️ Upgrade-Advies"}: ${trigTitle}${escapeHtml(headLabel)}</div>`;
       if (upgAdvice.is_leftmost) {
-        sec += `<div class="upgrade-banner">↔️ <strong>Let op:</strong> zet het gekozen item eerst helemaal links op je bord vóór je de upgrade activeert.</div>`;
+        sec += `<div class="upgrade-banner">↔️ <strong>Let op:</strong> zet het gekozen item eerst helemaal links op je bord vóór je de ${isTransform ? "transform" : "upgrade"} activeert.</div>`;
       }
       if (!upgRecs.length) {
-        sec += `<div class="empty-state">Geen geschikt item in je bezit voor deze upgrade.</div>`;
+        sec += `<div class="empty-state">Geen geschikt item in je bezit voor deze ${isTransform ? "transform" : "upgrade"}.</div>`;
         return sec;
       }
       sec += upgRecs
@@ -335,7 +336,7 @@
                 <div class="offer-title-row">
                   <div class="offer-title">#${u.rank} ${escapeHtml(u.title)}</div>
                   <div class="offer-badges">
-                    <span class="upgrade-tier-chip">${escapeHtml(u.current_tier)} → ${escapeHtml(u.next_tier)}</span>
+                    <span class="upgrade-tier-chip">${isTransform ? `🔀 ${escapeHtml(u.current_tier)}` : `${escapeHtml(u.current_tier)} → ${escapeHtml(u.next_tier)}`}</span>
                     <span class="tag-chip">${escapeHtml(locLbl)}</span>
                     <span class="tag-chip">${escapeHtml(u.size)}</span>
                   </div>
@@ -350,7 +351,7 @@
             ${diffs ? `<div class="upgrade-diff-row">${diffs}</div>` : ""}
             <ul class="offer-reasons">${reasons}</ul>
             ${
-              st.mono_active
+              st.mono_active || isTransform
                 ? ""
                 : `<div class="offer-actions">
                     <button type="button" class="btn btn-primary btn-sm" data-upgrade-owned="${escapeHtml(u.instance_id)}" data-upgrade-tier="${escapeHtml(u.next_tier)}">⬆️ Upgrade naar ${escapeHtml(u.next_tier)}</button>
@@ -378,7 +379,9 @@
           const kindLabel = e.is_skill_vendor ? "Skill-shop" : e.is_shop ? "Winkel" : (e.is_upgrade_or_enchant || e.card_type === "TCardEncounterPedestal") ? "Pedestal" : (e.card_type === "TCardEncounterCombat" ? "Gevecht" : (e.card_type === "TCardEncounterStep" ? "Event-keuze" : "Event"));
           const bu = e.best_upgrade;
           const upgChip = bu
-            ? `<div class="upgrade-diff-row"><span class="upgrade-tier-chip">⚒️ Beste upgrade: ${escapeHtml(bu.title)} (${escapeHtml(bu.current_tier)} → ${escapeHtml(bu.next_tier)})</span></div>`
+            ? bu.mode === "transform"
+              ? `<div class="upgrade-diff-row"><span class="upgrade-tier-chip">🔀 Beste transform-doelwit: ${escapeHtml(bu.title)} (${escapeHtml(bu.current_tier)})</span></div>`
+              : `<div class="upgrade-diff-row"><span class="upgrade-tier-chip">⚒️ Beste upgrade: ${escapeHtml(bu.title)} (${escapeHtml(bu.current_tier)} → ${escapeHtml(bu.next_tier)})</span></div>`
             : "";
           return `<article class="offer-card ${isBest ? "best" : ""}">
             <div class="offer-top">
