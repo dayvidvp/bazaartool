@@ -1853,6 +1853,67 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertIn("lastStatsRenderKey", overlay_js)
         self.assertIn("lastCombatLogRenderKey", app_js)
 
+    def test_40_mandala_transform_advice(self) -> None:
+        from backend.log_watcher import OwnedItem
+        from backend.optimizer import (
+            build_upgrade_advice,
+            parse_transform_spec,
+            parse_upgrade_spec,
+            recommend_encounters,
+            recommend_transforms,
+        )
+
+        mandala = next(e for e in self.gamedata.encounters_by_id.values() if e.title == "Mandala")
+        # Oorzaak: Mandala-tekst bevat geen "upgrade", dus parse_upgrade_spec herkent hem niet.
+        self.assertIsNone(parse_upgrade_spec(mandala.title, mandala.description, mandala.card_type))
+        s_event = parse_transform_spec(mandala.title, mandala.description)
+        self.assertIsNotNone(s_event)
+        self.assertEqual(s_event["mode"], "transform")
+        self.assertTrue(s_event["is_leftmost"])
+        self.assertEqual(s_event["required_size"], "")
+
+        step_med = next(e for e in self.gamedata.encounters_by_id.values() if e.title == "Transform Medium")
+        s_med = parse_transform_spec(step_med.title, step_med.description)
+        self.assertEqual(s_med["required_size"], "Medium")
+        self.assertIsNone(parse_transform_spec("Fate's Fortunes", "Transform all your items and Enchant them"))
+        self.assertIsNone(
+            parse_transform_spec("[DEBUG] Transform", "Transform your leftmost socket effect into another socket effect")
+        )
+
+        cutlass = self.gamedata.get_item_by_title("Cutlass")
+        lighter = self.gamedata.get_item_by_title("Lighter")
+        owned = [
+            OwnedItem("itm_c", cutlass.id, cutlass.title, size=cutlass.size, slots=cutlass.slots, tier="Bronze", socket=0, section="Player"),
+            OwnedItem("itm_l", lighter.id, lighter.title, size=lighter.size, slots=lighter.slots, tier="Bronze", socket=3, section="Player"),
+        ]
+        builds = [{"hero": "Vanessa", "title": "Blades", "archetype": "Weapons", "item_ids": [cutlass.id]}]
+        recs = recommend_transforms("Vanessa", owned, builds, self.gamedata, spec=s_event)
+        # Cutlass is een kern-item van de lopende build -> Lighter is het beste transform-doelwit
+        self.assertEqual(recs[0]["title"], lighter.title)
+        self.assertTrue(recs[0]["move_leftmost_hint"])
+        self.assertEqual(recs[0]["next_tier"], recs[0]["current_tier"])
+        self.assertEqual(recs[0]["mode"], "transform")
+        # Size-filter van de Medium-variant
+        self.assertTrue(all(r["size"] == "Medium" for r in recommend_transforms("Vanessa", owned, builds, self.gamedata, spec=s_med)))
+
+        enc_recs = recommend_encounters(
+            "Vanessa", owned, [{"template_id": mandala.id}], builds, self.gamedata, day=4
+        )
+        self.assertEqual(enc_recs[0]["best_upgrade"]["title"], lighter.title)
+        self.assertIn("transformeren", enc_recs[0]["reasons"][0])
+
+        adv = build_upgrade_advice(
+            "Vanessa",
+            owned,
+            builds,
+            self.gamedata,
+            current_encounter={"title": mandala.title, "description": mandala.description, "type": mandala.card_type},
+        )
+        self.assertTrue(adv["active"])
+        self.assertEqual(adv["mode"], "transform")
+        self.assertEqual(adv["trigger_source"], "pedestal")
+        self.assertEqual(adv["recommendations"][0]["title"], lighter.title)
+
 
 if __name__ == "__main__":
     unittest.main()
