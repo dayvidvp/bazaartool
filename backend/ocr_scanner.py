@@ -22,6 +22,7 @@ from rapidfuzz import fuzz, process
 
 from .config import LAST_CAPTURE_PNG
 from .gamedata import ENCHANTMENT_NAMES, CardItem, GameData, normalize_enchantment
+from .i18n import tr
 from .visual_matcher import is_stash_open
 
 _RE_ENCH_PREFIX = re.compile(
@@ -215,7 +216,7 @@ def list_monitors(force_refresh: bool = False) -> list[dict[str, Any]]:
                 is_primary = bool(mon.get("is_primary"))
                 label = f"Monitor {idx} — {mon['width']}×{mon['height']}"
                 if is_primary:
-                    label += " (Primair)"
+                    label += " " + tr("ocr.primary")
                 out.append(
                     {
                         "index": idx,
@@ -266,7 +267,7 @@ def _readline_with_timeout(proc: subprocess.Popen[str], timeout: float) -> str:
     finally:
         timer.cancel()
     if timed_out.is_set():
-        raise TimeoutError(f"OCR worker gaf geen antwoord binnen {timeout:.0f}s")
+        raise TimeoutError(tr("ocr.timeout", seconds=f"{timeout:.0f}"))
     return line
 
 
@@ -711,7 +712,7 @@ class OcrScanner:
                 "width": int(primary["width"]),
                 "height": int(primary["height"]),
             }
-            return self._clamp_to_virtual_screen(rect, virt), f"Hoofdscherm ({rect['width']}×{rect['height']})"
+            return self._clamp_to_virtual_screen(rect, virt), tr("ocr.main_screen", width=rect["width"], height=rect["height"])
 
     def capture_game_region(
         self, top_ratio: float = 0.80
@@ -794,7 +795,7 @@ class OcrScanner:
             img, full_height=full_height, hero=hero, owned_ids=owned_ids
         )
         names = ", ".join(m["title"] for m in matches)
-        self.last_scan_info = f"Stash-sync ({desc}): {len(matches)} item(s) ({names or 'geen'})"
+        self.last_scan_info = tr("ocr.stash_sync", desc=desc, count=len(matches), names=names or tr("word.none_lower"))
         return matches
 
     def scan_choices(
@@ -818,14 +819,14 @@ class OcrScanner:
             )
             self.last_raw_lines = [
                 {
-                    "text": f"[Visueel Stash] {m['title']} ({m['confidence']}%)",
+                    "text": f"{tr('ocr.visual_stash')} {m['title']} ({m['confidence']}%)",
                     "x": m.get("x", 0),
                     "y": 0,
                 }
                 for m in stash_items
             ][:40]
             self.last_scan_info = (
-                f"Stash open gedetecteerd op {desc} ({len(stash_items)} item(s))"
+                tr("ocr.stash_detected", desc=desc, count=len(stash_items))
             )
             return {
                 "mode": "stash",
@@ -920,8 +921,8 @@ class OcrScanner:
                     )
 
         vis_raw = (
-            [{"text": f"[Visueel] {m['title']} ({m['confidence']}%)", "x": m.get("x", 0), "y": 0} for m in items_out if m.get("source") == "visual"]
-            + [{"text": f"[Visueel Skill] {m['title']} ({m['confidence']}%)", "x": m.get("x", 0), "y": 0} for m in skills_out if m.get("source") == "visual_skill"]
+            [{"text": f"{tr('ocr.visual')} {m['title']} ({m['confidence']}%)", "x": m.get("x", 0), "y": 0} for m in items_out if m.get("source") == "visual"]
+            + [{"text": f"{tr('ocr.visual_skill')} {m['title']} ({m['confidence']}%)", "x": m.get("x", 0), "y": 0} for m in skills_out if m.get("source") == "visual_skill"]
         )
         self.last_raw_lines = (vis_raw + raw_lines)[:40]
         parts = []
@@ -931,7 +932,11 @@ class OcrScanner:
             parts.append(f"Skills({len(skills_out)}): " + ", ".join(m["title"] for m in skills_out))
         if encounters_out:
             parts.append(f"Shops({len(encounters_out)}): " + ", ".join(m["title"] for m in encounters_out))
-        self.last_scan_info = f"Doel: {desc} · " + (" | ".join(parts) if parts else f"Geen keuzes gevonden ({len(raw_lines)} OCR-regels)")
+        self.last_scan_info = tr(
+            "ocr.target",
+            desc=desc,
+            details=" | ".join(parts) if parts else tr("ocr.no_choices", count=len(raw_lines)),
+        )
         return {
             "mode": "shop",
             "stash_items": [],
@@ -957,7 +962,7 @@ class OcrScanner:
             img, full_height=full_height, hero=hero, owned_ids=owned_ids
         )
         names = ", ".join(m["title"] for m in matches)
-        self.last_scan_info = f"Bord-sync ({desc}): {len(matches)} item(s) ({names or 'geen'})"
+        self.last_scan_info = tr("ocr.board_sync", desc=desc, count=len(matches), names=names or tr("word.none_lower"))
         return matches
 
     def scan_cursor_choices(
@@ -965,7 +970,7 @@ class OcrScanner:
     ) -> dict[str, list[dict[str, Any]]]:
         img, desc = self.capture_cursor_box()
         if img is None:
-            self.last_scan_info = f"Hover-Scan wacht: beweeg je muis naar {desc}"
+            self.last_scan_info = tr("ocr.hover_wait", desc=desc)
             return {"items": [], "skills": [], "encounters": []}
         lines = self._run_dual_ocr(img, save_preview=True)
         self.last_raw_lines = lines[:30]
@@ -974,9 +979,13 @@ class OcrScanner:
         )[:3]
         skills = match_ocr_lines_to_skills(lines, self.gamedata, hero=hero)[:3]
         encounters = match_ocr_lines_to_encounters(lines, self.gamedata)[:3]
-        self.last_scan_info = (
-            f"Hover ({desc}): {len(lines)} regels -> "
-            f"{len(items)} items, {len(skills)} skills, {len(encounters)} shops"
+        self.last_scan_info = tr(
+            "ocr.hover_result",
+            desc=desc,
+            lines=len(lines),
+            items=len(items),
+            skills=len(skills),
+            shops=len(encounters),
         )
         return {"items": items, "skills": skills, "encounters": encounters}
 

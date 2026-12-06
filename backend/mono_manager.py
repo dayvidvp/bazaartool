@@ -15,18 +15,28 @@ import sys
 import time
 from typing import Any, Callable, Coroutine
 
+from .i18n import NL, tr
+
 logger = logging.getLogger(__name__)
 
+# state -> (level, i18n-key van het label); het label wordt pas bij get_status()
+# vertaald, zodat een taalwissel direct doorwerkt.
 STATUS_META: dict[str, tuple[str, str]] = {
-    "disabled": ("info", "Memory uit"),
-    "frida_missing": ("warn", "Frida niet geïnstalleerd"),
-    "starting": ("info", "Memory starten..."),
-    "waiting_for_game": ("info", "Wacht op The Bazaar..."),
-    "attaching": ("info", "Koppelen aan spel..."),
-    "hooks_active": ("good", "Direct Memory actief"),
-    "hooks_unresolved": ("warn", "Hooks niet gevonden"),
-    "not_running": ("bad", "Capture gestopt"),
+    "disabled": ("info", "mono.status.disabled"),
+    "frida_missing": ("warn", "mono.status.frida_missing"),
+    "starting": ("info", "mono.status.starting"),
+    "waiting_for_game": ("info", "mono.status.waiting_for_game"),
+    "attaching": ("info", "mono.status.attaching"),
+    "hooks_active": ("good", "mono.status.hooks_active"),
+    "hooks_unresolved": ("warn", "mono.status.hooks_unresolved"),
+    "not_running": ("bad", "mono.status.not_running"),
 }
+
+
+def status_label(state: str) -> tuple[str, str]:
+    """Return (level, label in de actieve taal) voor een capture-state."""
+    level, key = STATUS_META.get(state, ("info", ""))
+    return level, (tr(key) if key else state)
 
 
 STREAM_LIMIT_BYTES = 16 * 1024 * 1024
@@ -67,6 +77,8 @@ class MonoCaptureManager:
             else ("starting" if self.frida_available else "frida_missing")
         )
         self.detail: str = ""
+        self.detail_key: str = ""
+        self.detail_params: dict[str, Any] = {}
         self.hooked_count: int = 0
         self.snapshots_received: int = 0
         self.last_snapshot_at: float = 0.0
@@ -85,14 +97,17 @@ class MonoCaptureManager:
         return True
 
     def get_status(self) -> dict[str, Any]:
-        level, label = STATUS_META.get(self.state, ("info", self.state))
+        level, label = status_label(self.state)
+        detail = self.detail
+        if self.detail_key and self.detail_key in NL:
+            detail = tr(self.detail_key, **self.detail_params)
         return {
             "enabled": self.enabled,
             "frida_available": self.frida_available,
             "state": self.state,
             "level": level,
             "label": label,
-            "detail": self.detail,
+            "detail": detail,
             "hooked_count": self.hooked_count,
             "snapshots_received": self.snapshots_received,
             "last_snapshot_at": self.last_snapshot_at,
@@ -105,9 +120,13 @@ class MonoCaptureManager:
         state: str,
         detail: str = "",
         hooked_count: int | None = None,
+        detail_key: str = "",
+        detail_params: dict[str, Any] | None = None,
     ) -> None:
         self.state = state
         self.detail = detail
+        self.detail_key = detail_key
+        self.detail_params = dict(detail_params or {})
         if hooked_count is not None:
             self.hooked_count = hooked_count
         self.updated_at = time.time()
@@ -142,11 +161,20 @@ class MonoCaptureManager:
         if kind == "status":
             new_state = str(frame.get("state") or "starting")
             new_detail = str(frame.get("detail") or "")
+            new_key = str(frame.get("detail_key") or "")
+            raw_params = frame.get("detail_params")
+            new_params = raw_params if isinstance(raw_params, dict) else None
             hooked = frame.get("hooked_count")
             hooked_val = int(hooked) if hooked is not None else None
             if new_state in ("waiting_for_game", "not_running", "disabled", "frida_missing"):
                 hooked_val = 0
-            self._set_state(new_state, new_detail, hooked_count=hooked_val)
+            self._set_state(
+                new_state,
+                new_detail,
+                hooked_count=hooked_val,
+                detail_key=new_key,
+                detail_params=new_params,
+            )
             self._schedule(self.on_status_change())
             return "status"
 
@@ -220,7 +248,13 @@ class MonoCaptureManager:
         try:
             self._proc = await asyncio.create_subprocess_exec(*cmd, **kwargs)
         except Exception as exc:
-            self._set_state("not_running", f"Start mislukt: {exc}", hooked_count=0)
+            self._set_state(
+                "not_running",
+                f"Start mislukt: {exc}",
+                hooked_count=0,
+                detail_key="mono.detail.start_failed",
+                detail_params={"error": str(exc)},
+            )
             logger.exception("Kon mono_capture_worker niet starten: %s", exc)
             return
 
@@ -250,7 +284,13 @@ class MonoCaptureManager:
         finally:
             code = await proc.wait()
             if not self._stopping and self.enabled:
-                self._set_state("not_running", f"Worker gestopt (code {code})", hooked_count=0)
+                self._set_state(
+                    "not_running",
+                    f"Worker gestopt (code {code})",
+                    hooked_count=0,
+                    detail_key="mono.detail.worker_stopped",
+                    detail_params={"code": code},
+                )
                 await self.on_status_change()
 
     async def _read_stderr_loop(self) -> None:
@@ -309,7 +349,7 @@ class MonoCaptureManager:
         if not self.enabled:
             self._set_state("disabled", "", hooked_count=0)
         elif self.frida_available:
-            self._set_state("not_running", "Gestopt", hooked_count=0)
+            self._set_state("not_running", "Gestopt", hooked_count=0, detail_key="mono.detail.stopped")
 
     async def set_enabled(self, enabled: bool) -> None:
         self.enabled = bool(enabled)

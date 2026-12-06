@@ -19,6 +19,7 @@ from .gamedata import (
     normalize_enchantment,
     normalize_slot_effect,
 )
+from .i18n import tr
 
 logger = logging.getLogger(__name__)
 
@@ -164,6 +165,8 @@ class RunState:
             "encounter_title": "",
             "encounter_desc": "",
         }
+        self._choice_label_key: str = ""
+        self._choice_label_params: dict[str, Any] = {}
         self.positions_dirty: bool = False
         self.recent_events: deque[str] = deque(maxlen=25)
         self.combat_history: list[dict[str, Any]] = []
@@ -188,7 +191,7 @@ class RunState:
             self.slot_effects[slot] = norm
         else:
             self.slot_effects.pop(slot, None)
-        self.add_event(f"[Handmatig] Vak {slot + 1}: {norm or 'Geen'}")
+        self.add_event(tr("event.manual_slot", slot=slot + 1, effect=norm or tr("word.none")))
         return True
 
     def reset_run(self, source: str = "live", keep_hero: bool = True) -> None:
@@ -229,6 +232,8 @@ class RunState:
             "encounter_title": "",
             "encounter_desc": "",
         }
+        self._choice_label_key = ""
+        self._choice_label_params = {}
         self.positions_dirty = False
         self.recent_events.clear()
         self.combat_history.clear()
@@ -239,14 +244,19 @@ class RunState:
     def _set_choice_context(
         self,
         kind: str,
-        label: str,
+        label_key: str,
         dealt_count: int | None = None,
         bump_seq: bool = True,
         encounter_title: str | None = None,
         encounter_desc: str | None = None,
+        label_params: dict[str, Any] | None = None,
     ) -> None:
+        """``label_key`` is een i18n-key; het label wordt in ``to_dict`` opnieuw
+        vertaald zodat een taalwissel direct zichtbaar is."""
         self.choice_context["kind"] = kind
-        self.choice_context["label"] = label
+        self._choice_label_key = label_key
+        self._choice_label_params = dict(label_params or {})
+        self.choice_context["label"] = tr(label_key, **self._choice_label_params) if label_key else ""
         if dealt_count is not None:
             self.choice_context["dealt_count"] = dealt_count
         if encounter_title is not None:
@@ -255,6 +265,12 @@ class RunState:
             self.choice_context["encounter_desc"] = encounter_desc
         if bump_seq:
             self.choice_context["seq"] = int(self.choice_context.get("seq", 0)) + 1
+
+    def _choice_context_out(self) -> dict[str, Any]:
+        out = dict(self.choice_context)
+        if self._choice_label_key:
+            out["label"] = tr(self._choice_label_key, **self._choice_label_params)
+        return out
 
     def _find_owned(self, instance_id: str) -> tuple[list[OwnedItem], int] | None:
         for lst in (self.board, self.stash):
@@ -298,7 +314,7 @@ class RunState:
             if new_state == "StartRunAppState":
                 if self.phase != "StartRunAppState" or self.board or self.stash:
                     self.reset_run(source=self.source, keep_hero=True)
-                    self.add_event(f"[{ts}] Run gestart ({self.hero or 'onbekend'})")
+                    self.add_event(tr("event.run_started", ts=ts, hero=self.hero or tr("word.unknown")))
                     return True
                 return False
             if prev_state == "PVPCombatState" and new_state in ("ReplayState", "ChoiceState", "EncounterState"):
@@ -314,18 +330,18 @@ class RunState:
                 self.current_encounter = None
                 self._set_choice_context(
                     "shop_choice",
-                    "Keuze: Shops / Encounters",
+                    "choice.shop_choice",
                     encounter_title="",
                     encounter_desc="",
                 )
             elif new_state == "LevelUpState":
-                self._set_choice_context("level_up", "Level-Up keuze")
+                self._set_choice_context("level_up", "choice.level_up")
             elif new_state == "LootState":
-                self._set_choice_context("loot", "Monster Loot keuze")
+                self._set_choice_context("loot", "choice.loot")
             elif new_state == "PedestalState":
-                self._set_choice_context("pedestal", "Upgrade / Enchant Pedestal")
+                self._set_choice_context("pedestal", "choice.pedestal_generic")
             elif new_state == "EncounterState":
-                self._set_choice_context("encounter", "Encounter actief", bump_seq=False)
+                self._set_choice_context("encounter", "choice.encounter_active", bump_seq=False)
             elif new_state in (
                 "PVPCombatState",
                 "CombatState",
@@ -380,7 +396,12 @@ class RunState:
                     )
                     (self.board if dest_section == "Player" else self.stash).append(owned)
                     self.add_event(
-                        f"[{ts}] + {title} ({'Bord' if dest_section == 'Player' else 'Stash'})"
+                        tr(
+                            "event.item_added",
+                            ts=ts,
+                            title=title,
+                            section=tr("word.board") if dest_section == "Player" else tr("word.stash"),
+                        )
                     )
                 self.board.sort(key=lambda x: x.socket)
                 self.stash.sort(key=lambda x: x.socket)
@@ -406,28 +427,32 @@ class RunState:
                     if is_skill_vendor:
                         self._set_choice_context(
                             "skill_shop",
-                            f"Skill-shop: {enc_title}",
+                            "choice.skill_shop",
+                            label_params={"title": enc_title},
                             encounter_title=enc_title,
                             encounter_desc=enc_desc,
                         )
                     elif is_shop:
                         self._set_choice_context(
                             "item_shop",
-                            f"Winkel: {enc_title}",
+                            "choice.item_shop",
+                            label_params={"title": enc_title},
                             encounter_title=enc_title,
                             encounter_desc=enc_desc,
                         )
                     elif is_upg or inst_id.startswith("ped_"):
                         self._set_choice_context(
                             "pedestal",
-                            f"Pedestal: {enc_title}",
+                            "choice.pedestal",
+                            label_params={"title": enc_title},
                             encounter_title=enc_title,
                             encounter_desc=enc_desc,
                         )
                     else:
                         self._set_choice_context(
                             "event",
-                            f"Event: {enc_title}",
+                            "choice.event",
+                            label_params={"title": enc_title},
                             encounter_title=enc_title,
                             encounter_desc=enc_desc,
                         )
@@ -453,7 +478,7 @@ class RunState:
             if found:
                 lst, idx = found
                 removed = lst.pop(idx)
-                self.add_event(f"[{ts}] Verkocht: {removed.title} ({gold}g)")
+                self.add_event(tr("event.sold", ts=ts, title=removed.title, gold=gold))
                 return True
 
         m_upg = RE_UPGRADED_CARD.search(line)
@@ -488,7 +513,7 @@ class RunState:
                 "PedestalState",
             ):
                 if self.choice_context.get("kind") == "none":
-                    self._set_choice_context("encounter", "Keuze actief", dealt_count=dealt, bump_seq=True)
+                    self._set_choice_context("encounter", "choice.choice_active", dealt_count=dealt, bump_seq=True)
                 else:
                     self.choice_context["dealt_count"] = dealt
                     self.choice_context["seq"] = int(self.choice_context.get("seq", 0)) + 1
@@ -497,7 +522,7 @@ class RunState:
         if RE_REROLL_CMD.search(line):
             if self.choice_context.get("kind") != "none":
                 self.choice_context["seq"] = int(self.choice_context.get("seq", 0)) + 1
-                self.add_event(f"[{ts}] Shop gerold")
+                self.add_event(tr("event.shop_rerolled", ts=ts))
                 changed = True
 
         return changed
@@ -532,7 +557,7 @@ class RunState:
         )
         target_list.append(item)
         prefix = f"{ench} " if ench else ""
-        self.add_event(f"[Handmatig] + {prefix}{card.title}")
+        self.add_event(tr("event.manual_add", title=f"{prefix}{card.title}"))
         return item
 
     def remove_owned_item(self, instance_id: str) -> bool:
@@ -541,7 +566,7 @@ class RunState:
             return False
         lst, idx = found
         removed = lst.pop(idx)
-        self.add_event(f"[Handmatig] Verwijderd: {removed.title}")
+        self.add_event(tr("event.manual_removed", title=removed.title))
         return True
 
     def update_owned_item(
@@ -561,7 +586,7 @@ class RunState:
         if enchantment is not None:
             item.enchantment = normalize_enchantment(enchantment)
             self.add_event(
-                f"[Handmatig] Enchant: {item.title} -> {item.enchantment or 'Geen'}"
+                tr("event.manual_enchant", title=item.title, enchantment=item.enchantment or tr("word.none"))
             )
         if section and section in ("Player", "Storage") and section != item.section:
             lst.pop(idx)
@@ -616,7 +641,7 @@ class RunState:
         self.stash = new_stash
         self.positions_dirty = False
         self.add_event(
-            f"[Optimizer] Beste plaatsing toegepast ({len(new_board)} bord, {len(new_stash)} stash)"
+            tr("event.optimizer_applied", board=len(new_board), stash=len(new_stash))
         )
         return True
 
@@ -669,7 +694,7 @@ class RunState:
                         )
                     )
         self.stash = new_stash
-        self.add_event(f"[Stash-Sync] {len(new_stash)} stash-item(s) gesynchroniseerd")
+        self.add_event(tr("event.stash_synced", count=len(new_stash)))
         return len(new_stash)
 
     def set_offers(self, offers: list[dict[str, Any]]) -> None:
@@ -805,7 +830,7 @@ class RunState:
             "title": sk.title,
         }
         self.skills.append(entry)
-        self.add_event(f"[Handmatig] + Skill: {sk.title}")
+        self.add_event(tr("event.manual_add_skill", title=sk.title))
         return entry
 
     def remove_skill(self, identifier: str) -> bool:
@@ -968,7 +993,7 @@ class RunState:
             if has_valid_hero:
                 self.hero = raw_hero
                 self._last_mono_hero = raw_hero
-            self.add_event(f"[Memory] Nieuwe run gedetecteerd ({self.hero or 'onbekend'})")
+            self.add_event(tr("event.mono_new_run", hero=self.hero or tr("word.unknown")))
         elif has_valid_hero:
             self.hero = raw_hero
             self._last_mono_hero = raw_hero
@@ -1247,7 +1272,7 @@ class RunState:
             if mapped_state == "ChoiceState":
                 self._set_choice_context(
                     "shop_choice",
-                    "Keuze: Shops / Encounters",
+                    "choice.shop_choice",
                     dealt_count=dealt_cnt,
                     bump_seq=False,
                     encounter_title="",
@@ -1256,7 +1281,7 @@ class RunState:
             elif mapped_state == "LevelUpState":
                 self._set_choice_context(
                     "level_up",
-                    "Level-Up keuze",
+                    "choice.level_up",
                     dealt_count=dealt_cnt,
                     bump_seq=False,
                     encounter_title=enc_title,
@@ -1265,7 +1290,7 @@ class RunState:
             elif mapped_state == "LootState":
                 self._set_choice_context(
                     "loot",
-                    "Monster Loot keuze",
+                    "choice.loot",
                     dealt_count=dealt_cnt,
                     bump_seq=False,
                     encounter_title=enc_title,
@@ -1274,7 +1299,8 @@ class RunState:
             elif mapped_state == "PedestalState":
                 self._set_choice_context(
                     "pedestal",
-                    f"Pedestal: {enc_title}" if enc_title else "Upgrade / Enchant Pedestal",
+                    "choice.pedestal" if enc_title else "choice.pedestal_generic",
+                    label_params={"title": enc_title},
                     dealt_count=dealt_cnt,
                     bump_seq=False,
                     encounter_title=enc_title,
@@ -1284,28 +1310,29 @@ class RunState:
                 cur_enc = self.current_encounter or {}
                 if new_offered_skills and not new_items:
                     ckind = "skill_shop"
-                    clabel = f"Skill-shop: {enc_title}" if enc_title else "Skill-shop"
+                    clabel = "choice.skill_shop" if enc_title else "choice.skill_shop_generic"
                 elif new_items:
                     ckind = "item_shop"
-                    clabel = f"Winkel: {enc_title}" if enc_title else "Winkel"
+                    clabel = "choice.item_shop" if enc_title else "choice.item_shop_generic"
                 elif new_offered_encounters:
                     ckind = "event"
-                    clabel = f"Event: {enc_title}" if enc_title else "Event-keuzes"
+                    clabel = "choice.event" if enc_title else "choice.event_generic"
                 elif cur_enc.get("is_skill_vendor"):
                     ckind = "skill_shop"
-                    clabel = f"Skill-shop: {enc_title}" if enc_title else "Skill-shop"
+                    clabel = "choice.skill_shop" if enc_title else "choice.skill_shop_generic"
                 elif cur_enc.get("is_shop"):
                     ckind = "item_shop"
-                    clabel = f"Winkel: {enc_title}" if enc_title else "Winkel"
+                    clabel = "choice.item_shop" if enc_title else "choice.item_shop_generic"
                 elif cur_enc.get("is_upgrade_or_enchant"):
                     ckind = "pedestal"
-                    clabel = f"Pedestal: {enc_title}" if enc_title else "Upgrade / Enchant Pedestal"
+                    clabel = "choice.pedestal" if enc_title else "choice.pedestal_generic"
                 else:
                     ckind = "encounter"
-                    clabel = f"Event: {enc_title}" if enc_title else "Encounter actief"
+                    clabel = "choice.event" if enc_title else "choice.encounter_active"
                 self._set_choice_context(
                     ckind,
                     clabel,
+                    label_params={"title": enc_title},
                     dealt_count=dealt_cnt,
                     bump_seq=False,
                     encounter_title=enc_title,
@@ -1646,9 +1673,16 @@ class RunState:
         if len(self.combat_history) > 50:
             self.combat_history = self.combat_history[-50:]
 
-        res_lbl = "Winst" if won else "Verlies"
+        res_lbl = tr("word.win") if won else tr("word.loss")
         self.add_event(
-            f"[Combat] Dag {day} · {opp_name}: {res_lbl} ({p_totals['total_damage']} dmg, {p_totals['dps']} DPS)"
+            tr(
+                "event.combat",
+                day=day,
+                opponent=opp_name,
+                result=res_lbl,
+                damage=p_totals["total_damage"],
+                dps=p_totals["dps"],
+            )
         )
         self._combat_version += 1
         self._combat_summary_cache = None
@@ -1803,7 +1837,7 @@ class RunState:
             "offered_items": list(self.offered_items),
             "offered_skills": list(self.offered_skills),
             "offered_encounters": list(self.offered_encounters),
-            "choice_context": dict(self.choice_context),
+            "choice_context": self._choice_context_out(),
             "recent_events": list(self.recent_events),
         }
 
