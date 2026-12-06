@@ -63,9 +63,26 @@ The optimizer finds the best order for your board, using the **positional rules*
 
 10-win builds are fetched from [bazaar-builds.net](https://bazaar-builds.net/) and cached locally for 24 hours. Builds for your hero are ranked by how many of their key items you already own.
 
-### Combat log & match statistics
+### Live battle report
 
-During fights the dashboard shows live damage, burn, poison, heal, shield, DPS and a timeline per round, with filters for PvP/PvE and wins/losses.
+As soon as a fight starts, the overlay switches to the **current battle** tab (marked with a red badge) and shows a live report of the current fight, read straight from the game's combat simulation via Direct Memory Capture:
+
+- **you vs. your opponent** (monster or PvP hero) with day, hour, fight type and duration;
+- **head-to-head bars** for total damage (with DPS), direct / burn / poison, heal + regen & shield, and crits & tempo (haste / slow);
+- an **HP & shield timeline** of both sides, with a marker when the sandstorm starts;
+- the **opponent's cards and skills** with their share of the impact, damage/heal per card and how often each was used, followed by your own board and skills.
+
+During PvE fights the choice advisor also shows a simulated **win chance** for each monster encounter before you pick it.
+
+### Combat log & match statistics after each fight
+
+Every finished fight is saved to the combat log of the current run (up to the last 50 fights), so you can see **what actually won or lost the fight**:
+
+- **Latest fight** (overlay *match statistics* tab): win/loss banner, KPI tiles for total damage, burn, poison, heal/regen, shield (and how much was absorbed), crits, uses, haste and slow, a damage-mix bar, and the **impact per card & skill** ranked by contribution.
+- **Full run**: winrate and PvP/PvE record, totals over all fights, peak and average DPS, the **top MVP cards** of the run and a list of recent fights.
+- **Dashboard combat log**: the same run KPIs plus a damage-per-fight trend, and one expandable entry per fight with the HP/shield timeline, a full *You vs. opponent* stat table and both sides' cards. Filter by **PvP / PvE** or **wins / losses**, or expand all fights at once.
+
+The **↗ Log** button in the overlay jumps straight to the full combat log on the dashboard.
 
 ---
 
@@ -86,6 +103,16 @@ During fights the dashboard shows live damage, burn, poison, heal, shield, DPS a
 **Meta builds:** matched against what you own (green = you already have it).
 
 ![Meta builds](docs/screenshots/meta-builds.png)
+
+**Live battle report and post-battle statistics** in the overlay: the running fight, the latest fight's breakdown, and the totals for the whole run.
+
+| Live battle report | Latest fight | Full run |
+|---|---|---|
+| <img src="docs/screenshots/live-battle.png" alt="Live battle report" width="280"> | <img src="docs/screenshots/battle-stats.png" alt="Statistics of the latest fight" width="280"> | <img src="docs/screenshots/run-stats.png" alt="Statistics of the full run" width="280"> |
+
+**Combat log on the dashboard:** run KPIs, damage per fight, MVP cards, and an expandable entry per fight with the HP/shield timeline and the stats of both sides.
+
+![Combat log and match statistics](docs/screenshots/combat-log.png)
 
 ---
 
