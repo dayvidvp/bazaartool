@@ -42,6 +42,7 @@ from .optimizer import (
     recommend_offers,
     recommend_skills,
 )
+from .version import version_info
 from .visual_matcher import VisualCardMatcher
 
 logging.basicConfig(
@@ -625,6 +626,18 @@ async def overlay_page() -> FileResponse:
 @app.get("/api/state")
 async def api_state() -> dict[str, Any]:
     return get_ctx().compute_payload()
+
+
+@app.get("/api/version")
+async def api_version(
+    lang: str | None = Query(default=None),
+    limit: int | None = Query(default=None, ge=1),
+) -> dict[str, Any]:
+    """Versie, buildnummer en changelog ("Wat is er nieuw")."""
+    language = (lang or (ctx.language if ctx is not None else "") or "nl").strip().lower()
+    if language not in SUPPORTED_LANGUAGES:
+        language = "nl"
+    return version_info(language, limit)
 
 
 @app.get("/api/combat-log")

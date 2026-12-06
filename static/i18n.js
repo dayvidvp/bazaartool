@@ -45,6 +45,14 @@
     "common.build": "Build",
     "common.never": "nooit",
 
+    // Versie & Wat is er nieuw
+    "whatsnew.title": "Wat is er nieuw",
+    "whatsnew.open_title": "Toon wat er nieuw is",
+    "whatsnew.version_line": "Versie {version} · build {build}",
+    "whatsnew.build_unknown": "onbekend",
+    "whatsnew.current": "huidig",
+    "whatsnew.empty": "Geen changelog gevonden.",
+
     // Encounter kinds
     "kind.skill_shop": "Skill-shop",
     "kind.shop": "Winkel",
@@ -417,6 +425,14 @@
     "common.unknown_skill": "Unknown skill",
     "common.build": "Build",
     "common.never": "never",
+
+    // Version & What's new
+    "whatsnew.title": "What's new",
+    "whatsnew.open_title": "Show what's new",
+    "whatsnew.version_line": "Version {version} · build {build}",
+    "whatsnew.build_unknown": "unknown",
+    "whatsnew.current": "current",
+    "whatsnew.empty": "No changelog found.",
 
     // Encounter kinds
     "kind.skill_shop": "Skill shop",
