@@ -1,5 +1,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
+  const t = (key, params) => (window.I18n ? window.I18n.t(key, params) : key);
+  const formatSlotCount = (n) => (n > 1 ? t("common.slot_plural", { count: n }) : t("common.slot_singular"));
 
   let latestData = null;
   let boardMode = "optimized"; // "optimized" | "current"
@@ -43,7 +45,7 @@
     return list
       .map(
         (e) =>
-          `<option value="${escapeHtml(e)}" ${current === e ? "selected" : ""}>${e || "Enchant"}</option>`
+          `<option value="${escapeHtml(e)}" ${current === e ? "selected" : ""}>${e || escapeHtml(t("common.enchant"))}</option>`
       )
       .join("");
   }
@@ -84,9 +86,9 @@
           `<option value="${v}" ${current === v ? "selected" : ""}>${lbl}</option>`
       )
       .join("");
-    return `<option value="" ${!current ? "selected" : ""}>Vak ${displayIdx + 1}: —</option>`
-      + `<optgroup label="Bord-vak (Jules)">${julesOpts}</optgroup>`
-      + `<optgroup label="Muzieknoten">${noteOpts}</optgroup>`;
+    return `<option value="" ${!current ? "selected" : ""}>${escapeHtml(t("dash.slot_cell_none", { n: displayIdx + 1 }))}</option>`
+      + `<optgroup label="${escapeHtml(t("dash.slot_group_jules"))}">${julesOpts}</optgroup>`
+      + `<optgroup label="${escapeHtml(t("dash.slot_group_notes"))}">${noteOpts}</optgroup>`;
   }
 
   function escapeHtml(str) {
@@ -122,16 +124,16 @@
     if (monoPill && monoText) {
       if (st.mono_active || mono.is_live) {
         monoPill.className = "pill pill-live";
-        monoText.textContent = "Direct Memory actief";
+        monoText.textContent = t("dash.mono_active");
       } else if (mono.level === "warn") {
         monoPill.className = "pill pill-warn";
-        monoText.textContent = mono.label || "Memory waarschuwing";
+        monoText.textContent = mono.label || t("dash.mono_warn");
       } else if (mono.level === "bad") {
         monoPill.className = "pill pill-bad";
-        monoText.textContent = mono.label || "Capture gestopt";
+        monoText.textContent = mono.label || t("dash.mono_stopped");
       } else {
         monoPill.className = "pill pill-info";
-        monoText.textContent = mono.label || "Wacht op The Bazaar...";
+        monoText.textContent = mono.label || t("dash.mono_waiting");
       }
     }
 
@@ -139,17 +141,23 @@
     const logText = $("log-status-text");
     if (st.source === "prev") {
       logPill.className = "pill pill-info";
-      logText.textContent = "Laatste run (Player-prev.log)";
+      logText.textContent = t("dash.log_prev_run");
     } else if (st.log_active) {
       logPill.className = "pill pill-live";
-      logText.textContent = `Live log (${st.last_event_time || "actief"})`;
+      logText.textContent = t("dash.log_live", { time: st.last_event_time || t("dash.log_active_word") });
     } else {
       logPill.className = "pill";
-      logText.textContent = "Spel niet actief / handmatig";
+      logText.textContent = t("dash.log_inactive");
     }
 
-    const hourTxt = st.hour ? ` · u${st.hour}` : "";
-    $("day-phase-text").textContent = `Dag ${st.day || 1}${hourTxt} · Lv ${st.level || 1} (${st.max_board_slots || 4} slots) · ${st.phase || "Idle"}`;
+    const hourTxt = st.hour ? ` · ${t("common.hour_short", { hour: st.hour })}` : "";
+    $("day-phase-text").textContent = t("dash.day_phase", {
+      day: st.day || 1,
+      hour: hourTxt,
+      level: st.level || 1,
+      slots: st.max_board_slots || 4,
+      phase: st.phase || "Idle",
+    });
 
     const hudPill = $("hud-pill");
     const hudText = $("hud-stats-text");
@@ -184,11 +192,11 @@
     if (st.stash_open) {
       choicePill.hidden = false;
       choicePill.className = "pill pill-stash";
-      $("choice-text").textContent = "🎒 Stash open";
+      $("choice-text").textContent = t("dash.stash_open_pill");
     } else if (cctx.kind && cctx.kind !== "none" && cctx.label) {
       choicePill.hidden = false;
       choicePill.className = "pill pill-choice";
-      const dealtTxt = cctx.dealt_count ? ` (${cctx.dealt_count} opties)` : "";
+      const dealtTxt = cctx.dealt_count ? t("dash.choice_dealt", { count: cctx.dealt_count }) : "";
       $("choice-text").textContent = `🎯 ${cctx.label}${dealtTxt}`;
     } else {
       choicePill.hidden = true;
@@ -198,23 +206,26 @@
     const autoOn = Boolean(data.system && data.system.auto_scan_choices !== false);
     if (autoBtn) {
       autoBtn.classList.toggle("btn-auto-on", autoOn);
-      autoBtn.textContent = autoOn ? "⚡ Auto-scan: AAN" : "⚡ Auto-scan: UIT";
+      autoBtn.textContent = autoOn ? t("dash.btn_auto_scan_on") : t("dash.btn_auto_scan_off");
     }
 
     const hoverBtn = $("btn-hover-scan");
     if (data.hover_scan_active) {
       hoverBtn.classList.add("btn-active-pulse");
-      hoverBtn.textContent = "🖱️ Hover-Scan ACTIEF (F9)";
+      hoverBtn.textContent = t("dash.btn_hover_scan_active");
     } else {
       hoverBtn.classList.remove("btn-active-pulse");
-      hoverBtn.textContent = "🖱️ Hover-Scan (F9)";
+      hoverBtn.textContent = t("dash.btn_hover_scan");
     }
   }
 
   function verdictClass(verdict) {
-    if (verdict === "Beste keuze" || verdict === "Beste upgrade") return "verdict-best";
-    if (verdict === "Sterke optie" || verdict === "Sterke upgrade") return "verdict-strong";
-    if (verdict === "Situationeel" || verdict === "Goede optie") return "verdict-situational";
+    const v = String(verdict || "").toLowerCase();
+    if (v.includes("beste") || v.includes("best")) return "verdict-best";
+    if (v.includes("sterke") || v.includes("strong")) return "verdict-strong";
+    if (v.includes("situationeel") || v.includes("situational") || v.includes("goede") || v.includes("good") || v.includes("decent")) {
+      return "verdict-situational";
+    }
     return "verdict-skip";
   }
 
@@ -228,24 +239,23 @@
     if (st.stash_open) {
       const stashList = st.stash || [];
       const fromStashSet = new Set(opt.from_stash_ids || []);
-      if (heading) heading.textContent = `1. Stash / Rugzak Open (${stashList.length} items)`;
+      if (heading) heading.textContent = t("dash.stash_open_heading", { count: stashList.length });
       if (hint) {
-        hint.textContent =
-          "Je bekijkt nu je Stash — geen shop-aanbiedingen. Sluit je stash in het spel om weer winkel-voorstellen te zien.";
+        hint.textContent = t("dash.stash_open_hint");
       }
 
       const barHtml = `<div class="stash-open-bar">
-        <span>🎒 <strong>Stash actief:</strong> ${stashList.length} item(s) in je stash</span>
+        <span>${t("dash.stash_active_bar_html", { count: stashList.length })}</span>
         <div class="opt-banner-actions">
-          <button type="button" class="btn btn-primary btn-sm" data-sync-stash="1">🔄 Sync Stash</button>
-          <button type="button" class="btn btn-secondary btn-sm" data-close-stash-view="1">← Terug naar Shop-advies</button>
+          <button type="button" class="btn btn-primary btn-sm" data-sync-stash="1">${escapeHtml(t("dash.btn_sync_stash"))}</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-close-stash-view="1">${escapeHtml(t("dash.btn_back_to_shop"))}</button>
         </div>
       </div>`;
 
       if (!stashList.length) {
         container.innerHTML =
           barHtml +
-          `<div class="empty-state">Nog geen stash-items bekend. Klik op <strong>🔄 Sync Stash</strong> om de open stash te scannen of voeg handmatig items toe.</div>`;
+          `<div class="empty-state">${t("dash.stash_open_empty_html")}</div>`;
         return;
       }
 
@@ -255,7 +265,7 @@
           const tip = (it.tooltips && it.tooltips[0]) || "";
           const tags = (it.tags || [])
             .slice(0, 3)
-            .map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`)
+            .map((tg) => `<span class="tag-chip">${escapeHtml(tg)}</span>`)
             .join("");
           const curEnch = it.enchantment || "";
           const selEnchCls = curEnch ? ` ench-active ench-${escapeHtml(curEnch)}` : "";
@@ -266,9 +276,9 @@
                 <div class="offer-title-row">
                   <div class="offer-title">${escapeHtml(it.title)}</div>
                   <div class="offer-badges">
-                    ${isRec ? `<span class="stash-rec-badge">✨ Aanbevolen voor bord</span>` : ""}
+                    ${isRec ? `<span class="stash-rec-badge">${escapeHtml(t("dash.stash_rec_badge"))}</span>` : ""}
                     ${enchBadgeHtml(curEnch)}
-                    <span class="tag-chip">${escapeHtml(it.tier)} · ${it.slots} slot${it.slots > 1 ? "s" : ""}</span>
+                    <span class="tag-chip">${escapeHtml(it.tier)} · ${escapeHtml(formatSlotCount(it.slots || 1))}</span>
                     ${tags}
                   </div>
                 </div>
@@ -276,9 +286,9 @@
             </div>
             ${tip ? `<p class="offer-tooltip">${escapeHtml(tip)}</p>` : ""}
             <div class="offer-actions">
-              <select class="enchant-select${selEnchCls}" data-enchant-owned="${escapeHtml(it.instance_id)}" aria-label="Enchantment voor ${escapeHtml(it.title)}">${enchOptionsHtml(curEnch, it.available_enchantments)}</select>
-              <button type="button" class="btn btn-primary btn-sm" data-move-section="${escapeHtml(it.instance_id)}" data-target-section="Player">↑ Zet op bord</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-del-owned="${escapeHtml(it.instance_id)}">Verwijder</button>
+              <select class="enchant-select${selEnchCls}" data-enchant-owned="${escapeHtml(it.instance_id)}" aria-label="${escapeHtml(t("dash.enchant_for_aria", { title: it.title }))}">${enchOptionsHtml(curEnch, it.available_enchantments)}</select>
+              <button type="button" class="btn btn-primary btn-sm" data-move-section="${escapeHtml(it.instance_id)}" data-target-section="Player">${escapeHtml(t("dash.btn_move_to_board"))}</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-del-owned="${escapeHtml(it.instance_id)}">${escapeHtml(t("common.remove"))}</button>
             </div>
           </article>`;
         })
@@ -288,10 +298,9 @@
       return;
     }
 
-    if (heading) heading.textContent = "1. Keuze-Advies (Items, Skills & Shops)";
+    if (heading) heading.textContent = t("dash.offers_heading");
     if (hint) {
-      hint.innerHTML =
-        'Detecteert automatisch of via <kbd>F8</kbd> / <kbd>F9</kbd> aangeboden <strong>items</strong>, <strong>skills</strong> en <strong>shops</strong>, of zoek rechts handmatig.';
+      hint.innerHTML = t("dash.offers_hint_html");
     }
 
     const itemRecs = data.recommendations || [];
@@ -301,30 +310,29 @@
     const upgRecs = upgAdvice.active ? upgAdvice.recommendations || [] : [];
 
     if (!itemRecs.length && !skillRecs.length && !encRecs.length && !upgAdvice.active) {
-      container.innerHTML = `<div class="empty-state">
-        Nog geen actieve keuzes. Open een shop, skill-keuze of encounter — of druk op <kbd>F8</kbd> / <kbd>F9</kbd>.
-      </div>`;
+      container.innerHTML = `<div class="empty-state">${t("dash.offers_empty_html")}</div>`;
       return;
     }
 
     const renderUpgradeSectionHtml = () => {
       if (!upgAdvice.active) return "";
       const isTransform = upgAdvice.mode === "transform";
-      const headLabel = upgAdvice.label || "Upgrade een item";
+      const actionWord = isTransform ? "transform" : "upgrade";
+      const headLabel = upgAdvice.label || t("dash.upgrade_default_label");
       const trigTitle = upgAdvice.trigger_title ? `${escapeHtml(upgAdvice.trigger_title)} · ` : "";
-      let sec = `<div class="choice-section-title">${isTransform ? "🔀 Transform-Advies" : "⚒️ Upgrade-Advies"}: ${trigTitle}${escapeHtml(headLabel)}</div>`;
+      let sec = `<div class="choice-section-title">${escapeHtml(isTransform ? t("dash.section_transform") : t("dash.section_upgrade"))}: ${trigTitle}${escapeHtml(headLabel)}</div>`;
       if (upgAdvice.is_leftmost) {
-        sec += `<div class="upgrade-banner">↔️ <strong>Let op:</strong> zet het gekozen item eerst helemaal links op je bord vóór je de ${isTransform ? "transform" : "upgrade"} activeert.</div>`;
+        sec += `<div class="upgrade-banner">${t("dash.upgrade_leftmost_html", { action: actionWord })}</div>`;
       }
       if (!upgRecs.length) {
-        sec += `<div class="empty-state">Geen geschikt item in je bezit voor deze ${isTransform ? "transform" : "upgrade"}.</div>`;
+        sec += `<div class="empty-state">${escapeHtml(t("dash.upgrade_none", { action: actionWord }))}</div>`;
         return sec;
       }
       sec += upgRecs
         .slice(0, 6)
         .map((u) => {
           const isBest = u.rank === 1 && u.score >= 55;
-          const locLbl = u.section === "Player" ? "Op bord" : "In stash";
+          const locLbl = u.section === "Player" ? t("common.on_board") : t("common.in_stash");
           const diffs = (u.stat_changes || [])
             .map((d) => `<span class="upgrade-diff-chip">${escapeHtml(d)}</span>`)
             .join("");
@@ -354,7 +362,7 @@
               st.mono_active || isTransform
                 ? ""
                 : `<div class="offer-actions">
-                    <button type="button" class="btn btn-primary btn-sm" data-upgrade-owned="${escapeHtml(u.instance_id)}" data-upgrade-tier="${escapeHtml(u.next_tier)}">⬆️ Upgrade naar ${escapeHtml(u.next_tier)}</button>
+                    <button type="button" class="btn btn-primary btn-sm" data-upgrade-owned="${escapeHtml(u.instance_id)}" data-upgrade-tier="${escapeHtml(u.next_tier)}">${escapeHtml(t("dash.btn_upgrade_to", { tier: u.next_tier }))}</button>
                   </div>`
             }
           </article>`;
@@ -370,18 +378,26 @@
 
     if (encRecs.length) {
       const allSteps = encRecs.every((e) => e.card_type === "TCardEncounterStep");
-      html += `<div class="choice-section-title">${allSteps ? "🎭 Event-keuzes" : "🏬 Shops &amp; Encounters"} (${encRecs.length})</div>`;
+      html += `<div class="choice-section-title">${escapeHtml(allSteps ? t("dash.section_event_choices", { count: encRecs.length }) : t("dash.section_shops_encounters", { count: encRecs.length }))}</div>`;
       html += encRecs
         .map((e) => {
           const isBest = e.rank === 1 && e.score >= 55;
-          const tags = (e.focus_tags || []).slice(0, 4).map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`).join("");
+          const tags = (e.focus_tags || []).slice(0, 4).map((tg) => `<span class="tag-chip">${escapeHtml(tg)}</span>`).join("");
           const reasons = (e.reasons || []).map((rs) => `<li>${escapeHtml(rs)}</li>`).join("");
-          const kindLabel = e.is_skill_vendor ? "Skill-shop" : e.is_shop ? "Winkel" : (e.is_upgrade_or_enchant || e.card_type === "TCardEncounterPedestal") ? "Pedestal" : (e.card_type === "TCardEncounterCombat" ? "Gevecht" : (e.card_type === "TCardEncounterStep" ? "Event-keuze" : "Event"));
+          const kindLabel = e.is_skill_vendor
+            ? t("kind.skill_shop")
+            : e.is_shop
+              ? t("kind.shop")
+              : (e.is_upgrade_or_enchant || e.card_type === "TCardEncounterPedestal")
+                ? t("kind.pedestal")
+                : (e.card_type === "TCardEncounterCombat"
+                  ? t("kind.combat")
+                  : (e.card_type === "TCardEncounterStep" ? t("kind.event_choice") : t("kind.event")));
           const bu = e.best_upgrade;
           const upgChip = bu
             ? bu.mode === "transform"
-              ? `<div class="upgrade-diff-row"><span class="upgrade-tier-chip">🔀 Beste transform-doelwit: ${escapeHtml(bu.title)} (${escapeHtml(bu.current_tier)})</span></div>`
-              : `<div class="upgrade-diff-row"><span class="upgrade-tier-chip">⚒️ Beste upgrade: ${escapeHtml(bu.title)} (${escapeHtml(bu.current_tier)} → ${escapeHtml(bu.next_tier)})</span></div>`
+              ? `<div class="upgrade-diff-row"><span class="upgrade-tier-chip">${escapeHtml(t("dash.best_transform_target", { title: bu.title, tier: bu.current_tier }))}</span></div>`
+              : `<div class="upgrade-diff-row"><span class="upgrade-tier-chip">${escapeHtml(t("dash.best_upgrade_target", { title: bu.title, from: bu.current_tier, to: bu.next_tier }))}</span></div>`
             : "";
           return `<article class="offer-card ${isBest ? "best" : ""}">
             <div class="offer-top">
@@ -406,7 +422,7 @@
             <ul class="offer-reasons">${reasons}</ul>
             ${e.description ? `<p class="offer-tooltip">${escapeHtml(e.description)}</p>` : ""}
             <div class="offer-actions">
-              <button type="button" class="btn btn-ghost btn-sm" data-remove-encounter="${escapeHtml(e.template_id)}">Verwijder</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-remove-encounter="${escapeHtml(e.template_id)}">${escapeHtml(t("common.remove"))}</button>
             </div>
           </article>`;
         })
@@ -418,12 +434,12 @@
     }
 
     if (skillRecs.length) {
-      html += `<div class="choice-section-title">✨ Aangeboden Skills (${skillRecs.length})</div>`;
+      html += `<div class="choice-section-title">${escapeHtml(t("dash.section_offered_skills", { count: skillRecs.length }))}</div>`;
       html += skillRecs
         .map((s) => {
           const isBest = s.rank === 1 && s.score >= 55;
           const tip = (s.tooltips && s.tooltips[0]) || "";
-          const tags = (s.tags || []).slice(0, 3).map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`).join("");
+          const tags = (s.tags || []).slice(0, 3).map((tg) => `<span class="tag-chip">${escapeHtml(tg)}</span>`).join("");
           const reasons = (s.reasons || []).map((rs) => `<li>${escapeHtml(rs)}</li>`).join("");
           return `<article class="offer-card ${isBest ? "best" : ""}">
             <div class="offer-top">
@@ -433,7 +449,7 @@
                   <div class="offer-title">#${s.rank} ${escapeHtml(s.title)}</div>
                   <div class="offer-badges">
                     <span class="tag-chip">${escapeHtml(s.starting_tier || "Bronze")}</span>
-                    ${s.synergy_delta > 0 ? `<span class="tag-chip">+${s.synergy_delta} bordscore</span>` : ""}
+                    ${s.synergy_delta > 0 ? `<span class="tag-chip">${escapeHtml(t("dash.board_score_delta", { delta: s.synergy_delta }))}</span>` : ""}
                     ${tags}
                   </div>
                 </div>
@@ -447,8 +463,8 @@
             <ul class="offer-reasons">${reasons}</ul>
             ${tip ? `<p class="offer-tooltip">${escapeHtml(tip)}</p>` : ""}
             <div class="offer-actions">
-              <button type="button" class="btn btn-primary btn-sm" data-pick-skill="${escapeHtml(s.template_id)}">+ Neem skill</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-remove-skill="${escapeHtml(s.template_id)}">Verwijder</button>
+              <button type="button" class="btn btn-primary btn-sm" data-pick-skill="${escapeHtml(s.template_id)}">${escapeHtml(t("dash.btn_pick_skill"))}</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-remove-skill="${escapeHtml(s.template_id)}">${escapeHtml(t("common.remove"))}</button>
             </div>
           </article>`;
         })
@@ -457,13 +473,13 @@
 
     if (itemRecs.length) {
       if (encRecs.length || skillRecs.length) {
-        html += `<div class="choice-section-title">🛍️ Aangeboden Items (${itemRecs.length})</div>`;
+        html += `<div class="choice-section-title">${escapeHtml(t("dash.section_offered_items", { count: itemRecs.length }))}</div>`;
       }
       html += itemRecs
         .map((r) => {
           const isBest = r.rank === 1 && r.score >= 55;
           const tip = (r.tooltips && r.tooltips[0]) || "";
-          const tags = (r.tags || []).slice(0, 3).map((t) => `<span class="tag-chip">${escapeHtml(t)}</span>`).join("");
+          const tags = (r.tags || []).slice(0, 3).map((tg) => `<span class="tag-chip">${escapeHtml(tg)}</span>`).join("");
           const reasons = (r.reasons || []).map((rs) => `<li>${escapeHtml(rs)}</li>`).join("");
           const previewActive = previewOfferId === r.template_id;
           return `<article class="offer-card ${isBest ? "best" : ""}">
@@ -474,7 +490,7 @@
                   <div class="offer-title">#${r.rank} ${escapeHtml(r.title)}</div>
                   <div class="offer-badges">
                     ${enchBadgeHtml(r.enchantment)}
-                    <span class="tag-chip">${escapeHtml(r.size)} (${r.slots} slot${r.slots > 1 ? "s" : ""})</span>
+                    <span class="tag-chip">${escapeHtml(r.size)} (${escapeHtml(formatSlotCount(r.slots || 1))})</span>
                     ${tags}
                   </div>
                 </div>
@@ -488,11 +504,11 @@
             <ul class="offer-reasons">${reasons}</ul>
             ${tip ? `<p class="offer-tooltip">${escapeHtml(tip)}</p>` : ""}
             <div class="offer-actions">
-              <button type="button" class="btn btn-primary btn-sm" data-buy="${escapeHtml(r.template_id)}">Gekocht ✓</button>
+              <button type="button" class="btn btn-primary btn-sm" data-buy="${escapeHtml(r.template_id)}">${escapeHtml(t("dash.btn_bought"))}</button>
               <button type="button" class="btn btn-secondary btn-sm" data-preview="${escapeHtml(r.template_id)}">
-                ${previewActive ? "Stop preview" : "Bekijk op bord"}
+                ${escapeHtml(previewActive ? t("dash.btn_stop_preview") : t("dash.btn_preview_board"))}
               </button>
-              <button type="button" class="btn btn-ghost btn-sm" data-remove-offer="${escapeHtml(r.template_id)}">Verwijder</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-remove-offer="${escapeHtml(r.template_id)}">${escapeHtml(t("common.remove"))}</button>
             </div>
           </article>`;
         })
@@ -530,22 +546,27 @@
       if (showOptBanner && !previewTitle) {
         const poolTotal = (opt.board_pool_count || 0) + (opt.stash_pool_count || 0);
         if (!poolTotal) {
-          $("opt-banner-text").textContent = "Voeg eerst items toe op je bord of in je stash om te optimaliseren.";
+          $("opt-banner-text").textContent = t("dash.opt_banner_empty");
           $("btn-apply-opt").hidden = true;
         } else {
           const delta = Number(opt.score_delta || 0);
           const diffTxt =
             delta > 0
-              ? `+${delta.toFixed(1)} t.o.v. huidig bord`
+              ? t("dash.opt_diff_gain", { delta: delta.toFixed(1) })
               : opt.has_changes
-                ? "betere volgorde / wissel"
-                : "je huidige bord is al optimaal";
+                ? t("dash.opt_diff_better")
+                : t("dash.opt_diff_optimal");
           const swapNote =
             opt.swap_suggestions && opt.swap_suggestions.length
               ? ` · ${opt.swap_suggestions[0]}`
               : "";
-          $("opt-banner-text").textContent =
-            `Beste plaatsing uit ${opt.board_pool_count || 0} bord + ${opt.stash_pool_count || 0} stash items: score ${opt.score} (${diffTxt})${swapNote}`;
+          $("opt-banner-text").textContent = t("dash.opt_banner_summary", {
+            board: opt.board_pool_count || 0,
+            stash: opt.stash_pool_count || 0,
+            score: opt.score,
+            diff: diffTxt,
+            swap: swapNote,
+          });
           $("btn-apply-opt").hidden = !(opt.has_changes && (opt.recommended_board || []).length > 0);
         }
         optBanner.hidden = false;
@@ -567,12 +588,15 @@
     const usedSlots = items.reduce((acc, it) => acc + (it.slots || 1), 0);
     $("board-slots-count").textContent = usedSlots;
     $("board-max-slots").textContent = maxSlots;
-    $("board-score-summary").textContent =
-      `Totale bordscore: ${opt.score} (Positie: ${opt.positional_score} · Synergie: ${opt.synergy_score})`;
+    $("board-score-summary").textContent = t("dash.board_score_summary", {
+      score: opt.score,
+      pos: opt.positional_score,
+      syn: opt.synergy_score,
+    });
 
     const sizeSel = $("board-size-select");
     if (sizeSel) {
-      sizeSel.options[0].textContent = `Auto (${st.max_board_slots || 4} slots)`;
+      sizeSel.options[0].textContent = t("dash.board_size_auto_slots", { slots: st.max_board_slots || 4 });
       sizeSel.value = st.manual_max_slots ? String(st.manual_max_slots) : "0";
     }
 
@@ -588,16 +612,16 @@
     const renderBoardCardHtml = (it) => {
       const span = Math.max(1, Math.min(3, it.slots || 1));
       const tip = (it.tooltips && it.tooltips.join(" | ")) || "";
-      const cd = it.cooldown_ms ? `${(it.cooldown_ms / 1000).toFixed(1)}s` : "Passief";
+      const cd = it.cooldown_ms ? `${(it.cooldown_ms / 1000).toFixed(1)}s` : t("common.passive");
       const isSim = String(it.instance_id || "").startsWith("sim_");
       const tierOpts = TIERS.map(
-        (t) => `<option value="${t}" ${it.tier === t ? "selected" : ""}>${t}</option>`
+        (tr) => `<option value="${tr}" ${it.tier === tr ? "selected" : ""}>${tr}</option>`
       ).join("");
 
       const curEnch = it.enchantment || "";
       const isFromStash = (boardMode === "optimized" || Boolean(previewTitle)) && !isSim && it.section === "Storage";
       const fromStashCls = isFromStash ? " from-stash" : "";
-      const fromStashBadge = isFromStash ? `<span class="stash-origin-badge">↑ Uit stash</span>` : "";
+      const fromStashBadge = isFromStash ? `<span class="stash-origin-badge">${escapeHtml(t("dash.from_stash_badge"))}</span>` : "";
       const enchCls = curEnch ? ` has-ench ench-card-${escapeHtml(curEnch)}` : "";
       const selEnchCls = curEnch ? ` ench-active ench-${escapeHtml(curEnch)}` : "";
 
@@ -606,22 +630,22 @@
           <span class="board-card-title">${escapeHtml(it.title)}</span>
           ${
             isSim
-              ? `<span class="tag-chip">Nieuw</span>`
-              : `<button type="button" class="icon-btn" data-del-owned="${escapeHtml(it.instance_id)}" title="Verwijder item">✕</button>`
+              ? `<span class="tag-chip">${escapeHtml(t("common.new"))}</span>`
+              : `<button type="button" class="icon-btn" data-del-owned="${escapeHtml(it.instance_id)}" title="${escapeHtml(t("dash.remove_item_title"))}">✕</button>`
           }
         </div>
         <img class="board-card-art" src="/api/icons/${encodeURIComponent(it.template_id)}?v=3" alt="${escapeHtml(it.title)}" loading="lazy" decoding="async">
-        <div class="board-card-meta">${fromStashBadge}${enchBadgeHtml(curEnch)}${escapeHtml(it.size)} · ${cd} · ${(it.tags || []).slice(0, 2).join(", ")}</div>
+        <div class="board-card-meta">${fromStashBadge}${enchBadgeHtml(curEnch)}${escapeHtml(it.size)} · ${escapeHtml(cd)} · ${(it.tags || []).slice(0, 2).join(", ")}</div>
         ${
           isSim
             ? ""
             : `<div class="board-card-controls">
                 <div class="board-card-controls-row">
-                  <select class="tier-select" data-tier-owned="${escapeHtml(it.instance_id)}" aria-label="Tier">${tierOpts}</select>
-                  <button type="button" class="icon-btn" data-move-section="${escapeHtml(it.instance_id)}" data-target-section="Storage" title="Naar stash">↓ Stash</button>
+                  <select class="tier-select" data-tier-owned="${escapeHtml(it.instance_id)}" aria-label="${escapeHtml(t("dash.tier_aria"))}">${tierOpts}</select>
+                  <button type="button" class="icon-btn" data-move-section="${escapeHtml(it.instance_id)}" data-target-section="Storage" title="${escapeHtml(t("dash.to_stash_title"))}">${escapeHtml(t("dash.to_stash_btn"))}</button>
                 </div>
                 <div class="board-card-enchant-row">
-                  <select class="enchant-select${selEnchCls}" data-enchant-owned="${escapeHtml(it.instance_id)}" aria-label="Enchantment voor ${escapeHtml(it.title)}">${enchOptionsHtml(curEnch, it.available_enchantments)}</select>
+                  <select class="enchant-select${selEnchCls}" data-enchant-owned="${escapeHtml(it.instance_id)}" aria-label="${escapeHtml(t("dash.enchant_for_aria", { title: it.title }))}">${enchOptionsHtml(curEnch, it.available_enchantments)}</select>
                 </div>
               </div>`
         }
@@ -632,13 +656,13 @@
       const se = slotEffects[String(localIdx)] || "";
       const seLbl = se ? SLOT_EFFECT_LABELS[se] || se : "";
       const badge = se ? `<span class="empty-slot-eff">${escapeHtml(seLbl)}</span>` : "";
-      return `<div class="empty-slot${se ? " has-slot-eff" : ""}">Slot ${globalIdx + 1}${badge}</div>`;
+      return `<div class="empty-slot${se ? " has-slot-eff" : ""}">${escapeHtml(t("dash.slot_n", { n: globalIdx + 1 }))}${badge}</div>`;
     };
 
     const renderLockedSlotHtml = (globalIdx) =>
-      `<div class="empty-slot locked" aria-disabled="true" title="Slot ${globalIdx + 1} is nog vergrendeld">
+      `<div class="empty-slot locked" aria-disabled="true" title="${escapeHtml(t("dash.slot_locked_title", { n: globalIdx + 1 }))}">
         <span class="locked-slot-icon" aria-hidden="true">🔒</span>
-        <span>Slot ${globalIdx + 1}</span>
+        <span>${escapeHtml(t("dash.slot_n", { n: globalIdx + 1 }))}</span>
       </div>`;
 
     const grid = new Array(clampedMax).fill(null);
@@ -764,7 +788,7 @@
       for (let g = 0; g < totalSlots; g++) {
         if (g < activeStart || g >= activeEnd) {
           cells.push(
-            `<div class="slot-effect-cell locked"><select class="slot-effect-select" disabled aria-label="Bordvak ${g + 1} vergrendeld"><option>🔒 Vak ${g + 1}</option></select></div>`
+            `<div class="slot-effect-cell locked"><select class="slot-effect-select" disabled aria-label="${escapeHtml(t("dash.slot_cell_locked_aria", { n: g + 1 }))}"><option>${escapeHtml(t("dash.slot_cell_locked", { n: g + 1 }))}</option></select></div>`
           );
         } else {
           const localIdx = g - activeStart;
@@ -775,7 +799,7 @@
               : ` has-slot-eff slot-eff-${escapeHtml(curEff)}`
             : "";
           cells.push(
-            `<div class="slot-effect-cell"><select class="slot-effect-select${cls}" data-slot-effect="${localIdx}" aria-label="Bordvak ${g + 1} enchant">${slotEffectOptionsHtml(localIdx, curEff, g)}</select></div>`
+            `<div class="slot-effect-cell"><select class="slot-effect-select${cls}" data-slot-effect="${localIdx}" aria-label="${escapeHtml(t("dash.slot_cell_enchant_aria", { n: g + 1 }))}">${slotEffectOptionsHtml(localIdx, curEff, g)}</select></div>`
           );
         }
       }
@@ -786,7 +810,7 @@
     const expList = $("explanations-list");
     const notes = [...(opt.swap_suggestions || []), ...(opt.explanations || [])];
     if (!notes.length) {
-      expList.innerHTML = `<li class="muted">Geen specifieke positie-regels actief voor deze combinatie.</li>`;
+      expList.innerHTML = `<li class="muted">${escapeHtml(t("dash.explanations_none"))}</li>`;
     } else {
       expList.innerHTML = notes.map((n) => `<li>${escapeHtml(n)}</li>`).join("");
     }
@@ -795,7 +819,7 @@
     $("stash-count").textContent = stash.length;
     const stashEl = $("stash-list");
     if (!stash.length) {
-      stashEl.innerHTML = `<span class="muted">Leeg</span>`;
+      stashEl.innerHTML = `<span class="muted">${escapeHtml(t("common.empty"))}</span>`;
     } else {
       stashEl.innerHTML = stash
         .map((it) => {
@@ -810,9 +834,9 @@
             ${
               isSim
                 ? ""
-                : `<select class="enchant-select${selEnchCls}" data-enchant-owned="${escapeHtml(it.instance_id)}" aria-label="Enchantment voor ${escapeHtml(it.title)}">${enchOptionsHtml(curEnch, it.available_enchantments)}</select>
-                   <button type="button" class="icon-btn" data-move-section="${escapeHtml(it.instance_id)}" data-target-section="Player" title="Zet op bord">↑ Bord</button>
-                   <button type="button" class="icon-btn" data-del-owned="${escapeHtml(it.instance_id)}" title="Verwijder">✕</button>`
+                : `<select class="enchant-select${selEnchCls}" data-enchant-owned="${escapeHtml(it.instance_id)}" aria-label="${escapeHtml(t("dash.enchant_for_aria", { title: it.title }))}">${enchOptionsHtml(curEnch, it.available_enchantments)}</select>
+                   <button type="button" class="icon-btn" data-move-section="${escapeHtml(it.instance_id)}" data-target-section="Player" title="${escapeHtml(t("dash.to_board_title"))}">${escapeHtml(t("dash.to_board_btn"))}</button>
+                   <button type="button" class="icon-btn" data-del-owned="${escapeHtml(it.instance_id)}" title="${escapeHtml(t("common.remove"))}">✕</button>`
             }
           </span>`;
         })
@@ -824,7 +848,7 @@
     skEl.innerHTML = (st.skills || []).length
       ? st.skills
           .map((s) => {
-            const tip = (s.tooltips && s.tooltips.join(" | ")) || "Niet-gekoppelde skill uit log";
+            const tip = (s.tooltips && s.tooltips.join(" | ")) || t("dash.unlinked_skill_tip");
             const cls = s.resolved ? "resolved" : "unresolved";
             const delKey = s.instance_id || s.template_id || "";
             const iconHtml =
@@ -834,11 +858,11 @@
             return `<span class="skill-chip ${cls}" title="${escapeHtml(tip)}">
               ${iconHtml}
               <span>${escapeHtml(s.title)}</span>
-              <button type="button" class="icon-btn" data-del-skill="${escapeHtml(delKey)}" title="Verwijder skill">✕</button>
+              <button type="button" class="icon-btn" data-del-skill="${escapeHtml(delKey)}" title="${escapeHtml(t("dash.remove_skill_title"))}">✕</button>
             </span>`;
           })
           .join("")
-      : `<span class="muted">Geen skills (voeg toe via zoekbalk rechtsboven)</span>`;
+      : `<span class="muted">${escapeHtml(t("dash.no_skills_hint"))}</span>`;
 
     const evEl = $("events-list");
     evEl.innerHTML = (st.recent_events || [])
@@ -849,15 +873,15 @@
 
   function renderBuilds(data) {
     const meta = data.builds_meta || {};
-    const fetched = meta.fetched_at ? meta.fetched_at.slice(0, 16).replace("T", " ") : "nooit";
+    const fetched = meta.fetched_at ? meta.fetched_at.slice(0, 16).replace("T", " ") : t("common.never");
     $("builds-meta-text").textContent = meta.refreshing
-      ? "Bezig met ophalen van bazaar-builds.net..."
-      : `Bron: bazaar-builds.net · ${meta.count || 0} builds gecachet (${fetched})`;
+      ? t("dash.builds_refreshing")
+      : t("dash.builds_meta_cached", { count: meta.count || 0, fetched });
 
     const grid = $("builds-grid");
     const builds = data.matched_builds || [];
     if (!builds.length) {
-      grid.innerHTML = `<div class="empty-state">Nog geen meta builds geladen. Klik op '🔄 Meta Builds' om op te halen.</div>`;
+      grid.innerHTML = `<div class="empty-state">${escapeHtml(t("dash.builds_empty"))}</div>`;
       return;
     }
 
@@ -882,7 +906,7 @@
           <div class="build-head">
             <div>
               <h3 class="build-title">${escapeHtml(b.title)}</h3>
-              <div class="build-meta">${escapeHtml(b.hero)} · ${escapeHtml(b.archetype || "Build")} · ${escapeHtml(b.date || "")}</div>
+              <div class="build-meta">${escapeHtml(b.hero)} · ${escapeHtml(b.archetype || t("common.build"))} · ${escapeHtml(b.date || "")}</div>
             </div>
             <span class="verdict-badge ${b.match_count > 0 ? "verdict-best" : "verdict-situational"}">
               ${b.match_count}/${b.total_items} (${b.match_pct}%)
@@ -892,7 +916,7 @@
           <div class="build-items">${matchedPills}${missingPills}</div>
           <div class="build-foot">
             <span class="muted">${escapeHtml((b.quote || "").slice(0, 85))}</span>
-            <a href="${escapeHtml(b.url)}" target="_blank" rel="noopener">Open build ↗</a>
+            <a href="${escapeHtml(b.url)}" target="_blank" rel="noopener">${escapeHtml(t("dash.open_build"))}</a>
           </div>
         </article>`;
       })
@@ -902,11 +926,11 @@
   function renderSettingsDebug(data) {
     const sys = data.system || {};
     const dbg = data.ocr_debug || {};
-    $("dbg-db-path").textContent = `${sys.db_path || "-"} (${sys.gamedata_loaded ? "geladen" : "NIET gevonden"})`;
-    $("dbg-game-dir").textContent = sys.game_data_dir || "Niet gedetecteerd (SVG fallback)";
+    $("dbg-db-path").textContent = `${sys.db_path || "-"} (${sys.gamedata_loaded ? t("dash.db_loaded") : t("dash.db_not_found")})`;
+    $("dbg-game-dir").textContent = sys.game_data_dir || t("dash.game_dir_fallback");
     $("dbg-log-path").textContent = sys.player_log_path || "-";
     $("dbg-items-count").textContent = `${sys.items_count || 0} items · ${sys.skills_count || 0} skills`;
-    $("dbg-ocr-info").textContent = dbg.last_scan_info || "Nog niet gescand";
+    $("dbg-ocr-info").textContent = dbg.last_scan_info || t("dash.ocr_not_scanned");
 
     const monoToggle = $("mono-capture-toggle");
     if (monoToggle) {
@@ -915,13 +939,17 @@
     const monoDetail = $("dbg-mono-detail");
     if (monoDetail && sys.mono) {
       const m = sys.mono;
-      monoDetail.textContent = `Status: ${m.label || "-"}${m.detail ? ` (${m.detail})` : ""} · Snapshots: ${m.snapshots_received || 0}`;
+      monoDetail.textContent = t("dash.settings_mono_status", {
+        label: m.label || "-",
+        detail: m.detail ? ` (${m.detail})` : "",
+        count: m.snapshots_received || 0,
+      });
     }
 
     const capSel = $("capture-target-select");
     const monitors = sys.monitors || [];
     const currentTarget = sys.capture_target === "auto" || !sys.capture_target ? "primary" : sys.capture_target;
-    const opts = [`<option value="primary">Hoofdscherm (altijd primair scherm)</option>`];
+    const opts = [`<option value="primary">${escapeHtml(t("dash.settings_target_primary"))}</option>`];
     for (const m of monitors) {
       opts.push(`<option value="monitor:${m.index}">${escapeHtml(m.label)}</option>`);
     }
@@ -929,7 +957,7 @@
     capSel.value = currentTarget;
 
     const lines = (dbg.raw_lines || []).map((l) => `[y=${l.y}] ${l.text}`).join("\n");
-    $("ocr-raw-lines").textContent = lines || "Geen OCR-regels.";
+    $("ocr-raw-lines").textContent = lines || t("dash.ocr_no_lines");
 
     const imgEl = $("ocr-preview-img");
     const noImg = $("ocr-no-img");
@@ -944,11 +972,12 @@
   }
 
   function fmtNum(n) {
-    return Number(n || 0).toLocaleString("nl-NL");
+    const locale = window.I18n && window.I18n.getLanguage() === "en" ? "en-US" : "nl-NL";
+    return Number(n || 0).toLocaleString(locale);
   }
 
   function renderRunDamageBarSvg(history) {
-    if (!history.length) return `<p class="muted">Nog geen gevechten.</p>`;
+    if (!history.length) return `<p class="muted">${escapeHtml(t("dash.combat_no_fights"))}</p>`;
     const width = 460;
     const height = 140;
     const padL = 8;
@@ -970,7 +999,7 @@
         const y = padT + plotH - h;
         const color = f.won ? "#4cc38a" : "#ef6464";
         return `<g>
-          <title>Dag ${f.day} · ${escapeHtml(f.opponent_name || "")}: ${fmtNum(dmg)} dmg (${dps} DPS)</title>
+          <title>${escapeHtml(t("common.day", { day: f.day }))} · ${escapeHtml(f.opponent_name || "")}: ${fmtNum(dmg)} dmg (${dps} DPS)</title>
           <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h}" rx="3" fill="${color}" opacity="0.88" />
           <text x="${(x + barW / 2).toFixed(1)}" y="${(y - 4).toFixed(1)}" text-anchor="middle" fill="#9fb0c8" font-size="9">${fmtNum(dmg)}</text>
           <text x="${(x + barW / 2).toFixed(1)}" y="${height - 5}" text-anchor="middle" fill="#9fb0c8" font-size="9">D${f.day}</text>
@@ -978,7 +1007,7 @@
       })
       .join("");
 
-    return `<svg class="combat-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="Damage per gevecht">
+    return `<svg class="combat-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(t("dash.combat_dmg_chart_aria"))}">
       <line x1="${padL}" y1="${padT + plotH}" x2="${width - padR}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.12)" stroke-width="1" />
       ${bars}
     </svg>`;
@@ -987,7 +1016,7 @@
   function renderTimelineSvg(fight) {
     const tl = fight.timeline || [];
     if (tl.length < 2) {
-      return `<p class="muted" style="margin:6px 0">Te kort gevecht voor timeline-grafiek.</p>`;
+      return `<p class="muted" style="margin:6px 0">${escapeHtml(t("dash.combat_timeline_short"))}</p>`;
     }
     const width = 460;
     const height = 165;
@@ -1028,7 +1057,7 @@
         : "";
 
     return `
-      <svg class="combat-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="HP en Shield timeline">
+      <svg class="combat-svg" viewBox="0 0 ${width} ${height}" role="img" aria-label="${escapeHtml(t("dash.combat_timeline_aria"))}">
         <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.14)" />
         <line x1="${padL}" y1="${padT + plotH}" x2="${width - padR}" y2="${padT + plotH}" stroke="rgba(255,255,255,0.14)" />
         <text x="${padL - 4}" y="${padT + 8}" text-anchor="end" fill="#9fb0c8" font-size="9">${fmtNum(maxY)}</text>
@@ -1043,10 +1072,10 @@
         ${pHpPath ? `<path d="${pHpPath}" fill="none" stroke="#4cc38a" stroke-width="2.4" />` : ""}
       </svg>
       <div class="dmg-mix-legend" style="margin-top:4px;margin-bottom:0">
-        <span><span class="legend-dot" style="background:#4cc38a"></span>Jouw HP</span>
-        <span><span class="legend-dot" style="background:#ef6464"></span>Tegenstander HP</span>
-        <span><span class="legend-dot" style="background:#38bdf8"></span>Jouw Shield</span>
-        <span><span class="legend-dot" style="background:#f59e0b"></span>Tegenstander Shield</span>
+        <span><span class="legend-dot" style="background:#4cc38a"></span>${escapeHtml(t("dash.legend_your_hp"))}</span>
+        <span><span class="legend-dot" style="background:#ef6464"></span>${escapeHtml(t("dash.legend_opp_hp"))}</span>
+        <span><span class="legend-dot" style="background:#38bdf8"></span>${escapeHtml(t("dash.legend_your_shield"))}</span>
+        <span><span class="legend-dot" style="background:#f59e0b"></span>${escapeHtml(t("dash.legend_opp_shield"))}</span>
       </div>`;
   }
 
@@ -1066,15 +1095,15 @@
   }
 
   function formatCombatPreviewMeta(c) {
-    const parts = [c.card_type === "Skill" ? "Skill" : "Item"];
-    if (c.share_pct) parts.push(`${c.share_pct}% aandeel`);
+    const parts = [c.card_type === "Skill" ? t("common.skill") : t("common.item")];
+    if (c.share_pct) parts.push(t("dash.preview_share", { pct: c.share_pct }));
     if (c.damage > 0) parts.push(`${fmtNum(c.damage)} dmg`);
     if (c.burn > 0) parts.push(`${fmtNum(c.burn)} burn`);
     if (c.poison > 0) parts.push(`${fmtNum(c.poison)} psn`);
     if (c.heal > 0) parts.push(`${fmtNum(c.heal)} heal`);
     if (c.regen > 0) parts.push(`${fmtNum(c.regen)} regen`);
     if (c.shield > 0) parts.push(`${fmtNum(c.shield)} sh`);
-    if (c.uses > 0) parts.push(`${c.uses}x gebruikt`);
+    if (c.uses > 0) parts.push(t("common.used_x", { count: c.uses }));
     return parts.join(" · ");
   }
 
@@ -1186,51 +1215,58 @@
     const listEl = $("combat-fights-list");
     if (!kpiGrid || !listEl) return;
 
-    const combatKey = `${combat.version ?? history.length}|${history.length}|${combatFilter}`;
+    const combatKey = `${combat.version ?? history.length}|${history.length}|${combatFilter}|${window.I18n ? window.I18n.getLanguage() : "nl"}`;
     if (combatKey === lastCombatLogRenderKey) return;
     lastCombatLogRenderKey = combatKey;
 
     $("combat-meta-text").textContent = history.length
-      ? `${ms.fights || 0} gevechten · ${ms.wins || 0} W / ${ms.losses || 0} V (${ms.win_rate_pct || 0}%) · Gem. ${ms.avg_duration_s || 0}s · ${ms.avg_dps || 0} DPS`
-      : "Live damage, burn, poison, heal, shield, DPS en gevechtstimelines per ronde.";
+      ? t("dash.combat_meta_summary", {
+          fights: ms.fights || 0,
+          wins: ms.wins || 0,
+          losses: ms.losses || 0,
+          wr: ms.win_rate_pct || 0,
+          avg_dur: ms.avg_duration_s || 0,
+          avg_dps: ms.avg_dps || 0,
+        })
+      : t("dash.combat_meta_init");
 
     if (!history.length) {
       kpiGrid.innerHTML = "";
       overviewRow.hidden = true;
       overviewRow.innerHTML = "";
-      listEl.innerHTML = `<div class="empty-state">Start een gevecht om live schade-, heal-, burn- en matchstatistieken te zien.</div>`;
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(t("dash.combat_empty"))}</div>`;
       return;
     }
 
     kpiGrid.innerHTML = `
       <div class="combat-kpi-card" style="--kpi-accent:#4cc38a">
-        <div class="combat-kpi-lbl">Winrate &amp; Record</div>
+        <div class="combat-kpi-lbl">${escapeHtml(t("dash.kpi_winrate"))}</div>
         <div class="combat-kpi-val">${ms.win_rate_pct || 0}%</div>
         <div class="combat-kpi-sub">PvP ${ms.pvp_wins || 0}-${ms.pvp_losses || 0} · PvE ${ms.pve_wins || 0}-${ms.pve_losses || 0}</div>
       </div>
       <div class="combat-kpi-card" style="--kpi-accent:#ef4444">
-        <div class="combat-kpi-lbl">Totale Damage</div>
+        <div class="combat-kpi-lbl">${escapeHtml(t("dash.kpi_total_dmg"))}</div>
         <div class="combat-kpi-val">${fmtNum(ms.total_damage)}</div>
-        <div class="combat-kpi-sub">Direct ${fmtNum(ms.damage)} · Piek ${ms.best_dps || 0} DPS</div>
+        <div class="combat-kpi-sub">${escapeHtml(t("dash.kpi_direct_peak", { direct: fmtNum(ms.damage), peak: ms.best_dps || 0 }))}</div>
       </div>
       <div class="combat-kpi-card" style="--kpi-accent:#f97316">
-        <div class="combat-kpi-lbl">Burn &amp; Poison</div>
+        <div class="combat-kpi-lbl">${escapeHtml(t("dash.kpi_burn_poison"))}</div>
         <div class="combat-kpi-val">${fmtNum((ms.burn || 0) + (ms.poison || 0))}</div>
         <div class="combat-kpi-sub">🔥 ${fmtNum(ms.burn)} · ☠️ ${fmtNum(ms.poison)}</div>
       </div>
       <div class="combat-kpi-card" style="--kpi-accent:#22c55e">
-        <div class="combat-kpi-lbl">Heal &amp; Regen</div>
+        <div class="combat-kpi-lbl">${escapeHtml(t("dash.kpi_heal_regen"))}</div>
         <div class="combat-kpi-val">${fmtNum(ms.total_heal)}</div>
         <div class="combat-kpi-sub">💚 ${fmtNum(ms.heal)} · 🌿 ${fmtNum(ms.regen)}</div>
       </div>
       <div class="combat-kpi-card" style="--kpi-accent:#38bdf8">
-        <div class="combat-kpi-lbl">Shield</div>
+        <div class="combat-kpi-lbl">${escapeHtml(t("dash.kpi_shield"))}</div>
         <div class="combat-kpi-val">${fmtNum(ms.shield)}</div>
-        <div class="combat-kpi-sub">Opgevangen: ${fmtNum(ms.shield_absorbed)}</div>
+        <div class="combat-kpi-sub">${escapeHtml(t("dash.kpi_absorbed", { val: fmtNum(ms.shield_absorbed) }))}</div>
       </div>
       <div class="combat-kpi-card" style="--kpi-accent:#a855f7">
-        <div class="combat-kpi-lbl">Tempo &amp; Crits</div>
-        <div class="combat-kpi-val">${fmtNum(ms.crits)} crits</div>
+        <div class="combat-kpi-lbl">${escapeHtml(t("dash.kpi_tempo_crits"))}</div>
+        <div class="combat-kpi-val">${escapeHtml(t("dash.kpi_crits", { count: fmtNum(ms.crits) }))}</div>
         <div class="combat-kpi-sub">⚡ ${fmtNum(ms.haste)} Haste · 🕸️ ${fmtNum(ms.slow)} Slow · ❄️ ${fmtNum(ms.freeze)}</div>
       </div>
     `;
@@ -1243,7 +1279,7 @@
     overviewRow.hidden = false;
     overviewRow.innerHTML = `
       <div class="subpanel">
-        <h3>Run Schadeverdeling &amp; DPS Trend</h3>
+        <h3>${escapeHtml(t("dash.run_dmg_dist"))}</h3>
         <div class="dmg-mix-bar">
           ${ms.damage > 0 ? `<div class="dmg-seg-dmg" style="width:${pctMix(ms.damage)}%"></div>` : ""}
           ${ms.burn > 0 ? `<div class="dmg-seg-burn" style="width:${pctMix(ms.burn)}%"></div>` : ""}
@@ -1259,7 +1295,7 @@
         <div class="combat-chart-wrap">${renderRunDamageBarSvg(history)}</div>
       </div>
       <div class="subpanel">
-        <h3>Run MVP Kaarten (Totale impact)</h3>
+        <h3>${escapeHtml(t("dash.run_mvp_cards"))}</h3>
         <div class="mvp-list">
           ${
             topCards.length
@@ -1271,7 +1307,11 @@
                         ? `/api/skill-icons/${encodeURIComponent(c.template_id)}`
                         : `/api/icons/${encodeURIComponent(c.template_id)}?v=3`)
                       : "";
-                    const previewMeta = `${c.card_type === "Skill" ? "Skill" : "Item"} · ${fmtNum(c.impact)} impact · ${c.fights || 0} gevechten`;
+                    const previewMeta = t("dash.mvp_preview_meta", {
+                      kind: c.card_type === "Skill" ? t("common.skill") : t("common.item"),
+                      impact: fmtNum(c.impact),
+                      fights: c.fights || 0,
+                    });
                     const previewAttrs = c.template_id
                       ? ` tabindex="0" data-preview-img="${escapeHtml(iconUrl)}" data-preview-title="${escapeHtml(c.title)}" data-preview-kind="${escapeHtml(c.card_type || "Item")}" data-preview-meta="${escapeHtml(previewMeta)}"`
                       : "";
@@ -1287,7 +1327,7 @@
                     </div>`;
                   })
                   .join("")
-              : `<p class="muted">Nog geen kaart-statistieken beschikbaar.</p>`
+              : `<p class="muted">${escapeHtml(t("dash.no_card_stats"))}</p>`
           }
         </div>
       </div>
@@ -1311,7 +1351,7 @@
       });
 
     if (!filtered.length) {
-      listEl.innerHTML = `<div class="empty-state">Geen gevechten gevonden voor dit filter.</div>`;
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(t("dash.combat_filter_empty"))}</div>`;
       return;
     }
 
@@ -1326,7 +1366,7 @@
             : "";
 
         const renderSideCards = (cards) => {
-          if (!cards || !cards.length) return `<p class="muted">Geen geregistreerde kaart-acties.</p>`;
+          if (!cards || !cards.length) return `<p class="muted">${escapeHtml(t("dash.no_card_actions"))}</p>`;
           const mx = Math.max(1, ...cards.map((c) => c.impact || 0));
           return cards
             .map((c) => {
@@ -1355,11 +1395,12 @@
             .join("");
         };
 
+        const oppName = f.opponent_name || t("common.opponent");
         return `<details class="fight-item ${f.won ? "won" : "lost"}" data-fight-id="${escapeHtml(f.id)}" ${isOpen ? "open" : ""}>
           <summary>
             <div class="fight-summary-left">
               <div>
-                <div class="fight-title">${f.won ? "🏆 Winst" : "💀 Verlies"} · Dag ${f.day}${f.hour ? ` · u${f.hour}` : ""} — ${escapeHtml(f.opponent_name || "Tegenstander")}</div>
+                <div class="fight-title">${f.won ? `🏆 ${escapeHtml(t("common.win"))}` : `💀 ${escapeHtml(t("common.loss"))}`} · ${escapeHtml(t("common.day", { day: f.day }))}${f.hour ? ` · ${escapeHtml(t("common.hour_short", { hour: f.hour }))}` : ""} — ${escapeHtml(oppName)}</div>
                 <div class="fight-meta">${escapeHtml(f.combat_type || "PVE")} · ⏱️ ${f.duration_s || 0}s · ${p.dps || 0} DPS · ${escapeHtml(f.timestamp || "")}</div>
               </div>
             </div>
@@ -1379,15 +1420,15 @@
                 ${renderTimelineSvg(f)}
               </div>
               <div class="subpanel">
-                <h3>Jij vs ${escapeHtml(f.opponent_name || "Tegenstander")}</h3>
+                <h3>${escapeHtml(t("dash.fight_vs", { opponent: oppName }))}</h3>
                 <table class="fight-compare-table">
-                  <thead><tr><th>Stat</th><th>Jij</th><th>Tegenstander</th></tr></thead>
+                  <thead><tr><th>${escapeHtml(t("dash.table_stat"))}</th><th>${escapeHtml(t("common.you"))}</th><th>${escapeHtml(t("common.opponent"))}</th></tr></thead>
                   <tbody>
-                    <tr><td>Totale Damage (DPS)</td><td>${fmtNum(p.total_damage)} (${p.dps || 0}/s)</td><td>${fmtNum(o.total_damage)} (${o.dps || 0}/s)</td></tr>
-                    <tr><td>Directe Damage</td><td>${fmtNum(p.damage)}</td><td>${fmtNum(o.damage)}</td></tr>
+                    <tr><td>${escapeHtml(t("dash.table_total_dmg_dps"))}</td><td>${fmtNum(p.total_damage)} (${p.dps || 0}/s)</td><td>${fmtNum(o.total_damage)} (${o.dps || 0}/s)</td></tr>
+                    <tr><td>${escapeHtml(t("dash.table_direct_dmg"))}</td><td>${fmtNum(p.damage)}</td><td>${fmtNum(o.damage)}</td></tr>
                     <tr><td>Burn / Poison</td><td>${fmtNum(p.burn)} / ${fmtNum(p.poison)}</td><td>${fmtNum(o.burn)} / ${fmtNum(o.poison)}</td></tr>
                     <tr><td>Heal / Regen</td><td>${fmtNum(p.heal)} / ${fmtNum(p.regen)}</td><td>${fmtNum(o.heal)} / ${fmtNum(o.regen)}</td></tr>
-                    <tr><td>Shield (opgevangen)</td><td>${fmtNum(p.shield)} (${fmtNum(p.shield_absorbed)})</td><td>${fmtNum(o.shield)} (${fmtNum(o.shield_absorbed)})</td></tr>
+                    <tr><td>${escapeHtml(t("dash.table_shield_absorbed"))}</td><td>${fmtNum(p.shield)} (${fmtNum(p.shield_absorbed)})</td><td>${fmtNum(o.shield)} (${fmtNum(o.shield_absorbed)})</td></tr>
                     <tr><td>Crits / Uses</td><td>${fmtNum(p.crits)} / ${fmtNum(p.uses)}</td><td>${fmtNum(o.crits)} / ${fmtNum(o.uses)}</td></tr>
                     <tr><td>Haste / Slow / Freeze</td><td>${p.haste || 0} / ${p.slow || 0} / ${p.freeze || 0}</td><td>${o.haste || 0} / ${o.slow || 0} / ${o.freeze || 0}</td></tr>
                   </tbody>
@@ -1396,11 +1437,11 @@
             </div>
             <div class="fight-cards-split">
               <div class="subpanel">
-                <h3>Jouw Kaarten &amp; Skills</h3>
+                <h3>${escapeHtml(t("dash.your_cards_skills"))}</h3>
                 <div class="fight-card-list">${renderSideCards(f.player_cards)}</div>
               </div>
               <div class="subpanel">
-                <h3>Tegenstander Kaarten &amp; Skills</h3>
+                <h3>${escapeHtml(t("dash.opp_cards_skills"))}</h3>
                 <div class="fight-card-list">${renderSideCards(f.opponent_cards)}</div>
               </div>
             </div>
@@ -1440,6 +1481,7 @@
     });
     if (window.I18n) {
       switcher.title = window.I18n.t("lang.switch_title");
+      switcher.setAttribute("aria-label", window.I18n.t("lang.switcher_aria"));
     }
   }
 
@@ -1517,7 +1559,7 @@
     endpoint: "/api/choices/search",
     renderRow: (ch) => {
       const k = ch.kind || "item";
-      const badge = k === "skill" ? "Skill" : k === "encounter" ? "Shop" : "Item";
+      const badge = k === "skill" ? t("common.skill") : k === "encounter" ? t("common.shop") : t("common.item");
       const iconHtml =
         k === "skill"
           ? `<img class="sugg-icon sugg-icon-skill" src="/api/skill-icons/${encodeURIComponent(ch.id)}" alt="" loading="lazy" decoding="async">`
@@ -1805,7 +1847,7 @@
     const thumb = e.target.closest("[data-lightbox-img]");
     if (thumb) {
       $("lightbox-img").src = thumb.getAttribute("data-lightbox-img");
-      $("lightbox-title").textContent = thumb.getAttribute("data-lightbox-title") || "Meta Build Bord";
+      $("lightbox-title").textContent = thumb.getAttribute("data-lightbox-title") || t("dash.lightbox_title");
       $("lightbox-caption").textContent = thumb.getAttribute("data-lightbox-caption") || "";
       $("lightbox-dialog").showModal();
     }
@@ -1983,12 +2025,13 @@
         });
         renderAll(data);
       } catch (err) {
-        console.error("Taalwissel mislukt", err);
+        console.error(t("dash.lang_switch_failed"), err);
       }
     });
   }
 
   if (window.I18n) {
+    window.I18n.applyDom();
     renderLanguageSwitcher(window.I18n.getLanguage());
     window.I18n.onChange((lang) => {
       renderLanguageSwitcher(lang);
