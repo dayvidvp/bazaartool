@@ -1977,3 +1977,17 @@ details.fight-item > summary:hover {
   font: inherit; font-size: 0.72rem; line-height: 1.5; cursor: pointer;
 }
 .version-badge:hover { border-color: var(--accent); color: var(--accent); }
+
+/* HOME-167: slaagkans bij monster-encounters */
+.win-chip {
+  display: inline-block;
+  margin: 4px 0 2px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  border: 1px solid currentColor;
+}
+.win-chip.win-good { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
+.win-chip.win-mid { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.win-chip.win-bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }

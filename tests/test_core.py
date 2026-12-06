@@ -1218,5 +1218,43 @@ class TestBazaarHelper(unittest.TestCase):
             self.assertEqual(gd_min.monsters_by_encounter_id, {})
 
 
+    def test_23_recommend_encounters_win_rate_for_monster_fight(self) -> None:
+        from backend import optimizer
+        from backend.combat_sim import from_monster
+        from backend.optimizer import recommend_encounters
+
+        chilly = self.gamedata.get_monster_by_title("Chilly Charles")
+        ban = self.gamedata.get_monster_by_title("Banannibal")
+        self.assertIsNotNone(chilly)
+        self.assertIsNotNone(ban)
+        other = next(e for e in self.gamedata.playable_encounters if e.card_type != "TCardEncounterCombat")
+        player = from_monster(ban, self.gamedata)  # bord van Banannibal als speler
+        offers = [{"template_id": chilly.encounter_id}, {"template_id": other.id}]
+
+        optimizer._WIN_CACHE.clear()
+        recs = recommend_encounters("Vanessa", [], offers, [], self.gamedata, day=3, player=player)
+        by_id = {r["template_id"]: r for r in recs}
+        fight = by_id[chilly.encounter_id]
+        self.assertIsNotNone(fight["win_rate"])
+        self.assertGreaterEqual(fight["win_rate"], 0.0)
+        self.assertLessEqual(fight["win_rate"], 1.0)
+        self.assertLessEqual(fight["win_ci_low"], fight["win_rate"])
+        self.assertGreaterEqual(fight["win_ci_high"], fight["win_rate"])
+        self.assertEqual(fight["win_sim"]["monster"], "Chilly Charles")
+        self.assertGreater(fight["win_sim"]["runs"], 0)
+        self.assertIsNone(by_id[other.id]["win_rate"])
+
+        # Gecachet per bord/HP: tweede aanroep simuleert niet opnieuw
+        recs2 = recommend_encounters("Vanessa", [], offers, [], self.gamedata, day=3, player=player)
+        fight2 = next(r for r in recs2 if r["template_id"] == chilly.encounter_id)
+        self.assertIs(fight2["win_sim"], fight["win_sim"])
+
+        # Kans weegt mee in de score; zonder speler geen sim
+        base = recommend_encounters("Vanessa", [], offers, [], self.gamedata, day=3)
+        fight0 = next(r for r in base if r["template_id"] == chilly.encounter_id)
+        self.assertIsNone(fight0["win_rate"])
+        expected = max(0, min(100, round(fight0["score"] + (fight["win_rate"] - 0.5) * 40)))
+        self.assertLessEqual(abs(fight["score"] - expected), 1)
+
 if __name__ == "__main__":
     unittest.main()

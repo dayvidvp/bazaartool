@@ -91,6 +91,18 @@
       + `<optgroup label="${escapeHtml(t("dash.slot_group_notes"))}">${noteOpts}</optgroup>`;
   }
 
+  // HOME-167: gesimuleerde slaagkans bij een monster-encounter (groen/oranje/rood).
+  function winChanceChip(e, cls) {
+    if (e.win_rate === null || e.win_rate === undefined) return "";
+    const pct = Math.round(e.win_rate * 100);
+    const lo = Math.round((e.win_ci_low ?? e.win_rate) * 100);
+    const hi = Math.round((e.win_ci_high ?? e.win_rate) * 100);
+    const level = e.win_rate >= 0.7 ? "good" : e.win_rate >= 0.4 ? "mid" : "bad";
+    const runs = (e.win_sim && e.win_sim.runs) || 0;
+    const title = t("enc.win_chance_title", { pct, lo, hi, runs });
+    return `<span class="${cls} win-${level}" title="${escapeHtml(title)}">${escapeHtml(t("enc.win_chance", { pct }))}</span>`;
+  }
+
   function escapeHtml(str) {
     return String(str ?? "")
       .replace(/&/g, "&amp;")
@@ -418,6 +430,7 @@
               <div class="score-bar"><div class="score-bar-fill" style="width:${e.score}%"></div></div>
               <span class="score-num">${e.score}/100</span>
             </div>
+            ${winChanceChip(e, "win-chip")}
             ${upgChip}
             <ul class="offer-reasons">${reasons}</ul>
             ${e.description ? `<p class="offer-tooltip">${escapeHtml(e.description)}</p>` : ""}
