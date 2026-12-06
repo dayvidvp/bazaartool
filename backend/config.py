@@ -12,6 +12,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
 ICONS_DIR = DATA_DIR / "icons"
 STATIC_DIR = BASE_DIR / "static"
+LOGS_DIR = Path(os.environ.get("BAZAAR_LOGS_DIR", str(BASE_DIR / "logs")))
+HEALTH_LOG = LOGS_DIR / "health.log"
 
 BAZAAR_DIR = Path(
     os.environ.get(
