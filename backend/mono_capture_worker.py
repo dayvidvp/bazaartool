@@ -83,8 +83,20 @@ def _emit(frame: dict[str, Any]) -> None:
             pass
 
 
-def _emit_status(state: str, detail: str = "", hooked_count: int | None = None) -> None:
+def _emit_status(
+    state: str,
+    detail: str = "",
+    hooked_count: int | None = None,
+    detail_key: str = "",
+    **detail_params: Any,
+) -> None:
+    """Emit a status frame. ``detail`` is NL fallback text; ``detail_key`` +
+    ``detail_params`` laten de backend het detail in de actieve taal tonen."""
     frame: dict[str, Any] = {"kind": "status", "state": state, "detail": detail}
+    if detail_key:
+        frame["detail_key"] = detail_key
+        if detail_params:
+            frame["detail_params"] = {k: str(v) for k, v in detail_params.items()}
     if hooked_count is not None:
         frame["hooked_count"] = hooked_count
     _emit(frame)
@@ -1062,13 +1074,13 @@ def _observe_agent_line(msg: str) -> None:
         _emit_status("hooks_active", "", hooked_count=int(m.group(1)) if m else None)
         _emit_log("info", msg)
     elif "No capture hooks resolved at attach" in msg:
-        _emit_status("hooks_unresolved", "Opnieuw proberen terwijl game laadt...")
+        _emit_status("hooks_unresolved", "Opnieuw proberen terwijl game laadt...", detail_key="mono.detail.retrying")
         _emit_log("warn", msg)
     elif "No preferred capture hooks resolved" in msg:
-        _emit_status("hooks_unresolved", "Geen capture hooks gevonden")
+        _emit_status("hooks_unresolved", "Geen capture hooks gevonden", detail_key="mono.detail.no_hooks")
         _emit_log("warn", msg)
     elif "Frida Mono agent loaded" in msg:
-        _emit_status("attaching", "Agent geladen")
+        _emit_status("attaching", "Agent geladen", detail_key="mono.detail.agent_loaded")
         _emit_log("info", msg)
 
 
@@ -1145,7 +1157,7 @@ def run_worker(
         return 1
 
     if not AGENT_JS_PATH.exists():
-        _emit_status("not_running", "capture_mono_agent.js ontbreekt")
+        _emit_status("not_running", "capture_mono_agent.js ontbreekt", detail_key="mono.detail.agent_missing")
         _emit_log("error", f"Ontbreekt: {AGENT_JS_PATH}")
         return 1
 
@@ -1244,7 +1256,12 @@ def run_worker(
         pid = find_game_pid(process_name)
         if pid is None:
             if not wait:
-                _emit_status("waiting_for_game", f"{process_name} draait niet")
+                _emit_status(
+                    "waiting_for_game",
+                    f"{process_name} draait niet",
+                    detail_key="mono.detail.process_not_running",
+                    process=process_name,
+                )
                 return 0
             if not waiting_announced:
                 _emit_status("waiting_for_game", "")
@@ -1255,7 +1272,7 @@ def run_worker(
         age = _process_age_seconds(pid)
         if age is not None and age < MIN_GAME_AGE_S:
             if not waiting_announced:
-                _emit_status("waiting_for_game", "Spel start op...")
+                _emit_status("waiting_for_game", "Spel start op...", detail_key="mono.detail.game_starting")
                 waiting_announced = True
             stop_event.wait(min(2.0, MIN_GAME_AGE_S - age + 0.1))
             continue
@@ -1290,13 +1307,13 @@ def run_worker(
         except Exception as exc:
             if "MONO_NOT_READY" in str(exc):
                 # Agent refused to load before touching Mono: harmless, retry later.
-                _emit_status("waiting_for_game", "Wacht tot het spel geladen is")
+                _emit_status("waiting_for_game", "Wacht tot het spel geladen is", detail_key="mono.detail.wait_loaded")
                 _emit_log("info", f"Mono nog niet klaar in PID {pid}: {exc}")
                 if not wait:
                     return 1
                 stop_event.wait(MONO_NOT_READY_RETRY_S)
             else:
-                _emit_status("not_running", f"Attach mislukt: {exc}")
+                _emit_status("not_running", f"Attach mislukt: {exc}", detail_key="mono.detail.attach_failed", error=exc)
                 _emit_log("error", f"Attach op PID {pid} mislukt: {exc}")
                 if not wait:
                     return 1
@@ -1318,7 +1335,11 @@ def run_worker(
                 pass
 
         if not stop_event.is_set() and detached_event.is_set():
-            _emit_status("waiting_for_game", "Spel afgesloten; wachten op herstart")
+            _emit_status(
+                "waiting_for_game",
+                "Spel afgesloten; wachten op herstart",
+                detail_key="mono.detail.game_closed",
+            )
             waiting_announced = True
             stop_event.wait(2.0)
 
