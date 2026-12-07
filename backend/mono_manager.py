@@ -96,6 +96,8 @@ class MonoCaptureManager:
         self._reader_task: asyncio.Task[Any] | None = None
         self._stderr_task: asyncio.Task[Any] | None = None
         self._stopping: bool = False
+        # Fases die de worker tijdens het stoppen meldt: (naam, ms sinds stopvraag).
+        self._stop_phases: list[tuple[str, int]] = []
 
     @property
     def worker_pid(self) -> int | None:
@@ -237,6 +239,21 @@ class MonoCaptureManager:
                 logger.debug("[MonoWorker] %s", msg)
             return "log"
 
+        if kind == "stop_phase":
+            phase = str(frame.get("phase") or "?")
+            t_ms = int(frame.get("t_ms") or 0)
+            previous = self._stop_phases[-1][1] if self._stop_phases else 0
+            self._stop_phases.append((phase, t_ms))
+            error = str(frame.get("error") or "")
+            logger.info(
+                "Mono stop-fase %s: +%d ms (totaal %d ms)%s",
+                phase,
+                t_ms - previous,
+                t_ms,
+                f", fout: {error}" if error else "",
+            )
+            return "stop_phase"
+
         if kind == "perf":
             data = frame.get("data")
             if isinstance(data, dict):
@@ -258,6 +275,7 @@ class MonoCaptureManager:
             return
 
         self._stopping = False
+        self._stop_phases = []
         self._set_state("starting", "", hooked_count=0)
 
         cmd = [
@@ -349,6 +367,14 @@ class MonoCaptureManager:
         except Exception:
             pass
 
+    def _stop_timeout_diagnosis(self) -> str:
+        """Zegt of de agent bij een time-out nog in het spel kan zitten."""
+        names = [name for name, _ in self._stop_phases]
+        last = names[-1] if names else "geen"
+        if "detach_end" in names or "exit" in names:
+            return f"agent al ontladen, alleen het proces hing (laatste fase: {last})"
+        return f"agent mogelijk nog geïnjecteerd in het spel (laatste fase: {last})"
+
     async def stop(self) -> None:
         self._stopping = True
         proc = self._proc
@@ -365,7 +391,11 @@ class MonoCaptureManager:
             try:
                 await asyncio.wait_for(proc.wait(), timeout=GRACEFUL_STOP_TIMEOUT_S)
             except asyncio.TimeoutError:
-                logger.warning("Mono worker stopte niet binnen %.0fs; wordt beëindigd", GRACEFUL_STOP_TIMEOUT_S)
+                logger.warning(
+                    "Mono worker stopte niet binnen %.0fs; wordt beëindigd: %s",
+                    GRACEFUL_STOP_TIMEOUT_S,
+                    self._stop_timeout_diagnosis(),
+                )
                 # 2) Last resort only.
                 try:
                     proc.terminate()
@@ -378,6 +408,10 @@ class MonoCaptureManager:
                         pass
             except Exception:
                 pass
+            # De laatste stop-fases kunnen nog in de pipe zitten: eerst uitlezen.
+            readers = [t for t in (self._reader_task, self._stderr_task) if t is not None]
+            if readers:
+                await asyncio.wait(readers, timeout=1.0)
 
         for task in (self._reader_task, self._stderr_task):
             if task is not None and not task.done():
