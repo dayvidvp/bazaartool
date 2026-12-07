@@ -2135,6 +2135,25 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertEqual(parse.count("isReadablePointer("), 1)
         self.assertIn("deferPinned([_combatDataPtr]", js_src)
 
+    def test_46_known_bad_pointer_check_is_numeric(self) -> None:
+        # HOME-193: no string allocations in the hottest pointer check
+        js_src = (Path(__file__).resolve().parent.parent / "backend" / "capture_mono_agent.js").read_text(encoding="utf-8")
+
+        start = js_src.index("function isKnownBadPointer(")
+        body = js_src[start:js_src.index("\n}\n", start)]
+        self.assertNotIn("toString(", body)
+        self.assertIn("isNull()", body)
+        self.assertIn("_BAD_POINTER_VALUES", body)
+        self.assertIn(".equals(", body)
+
+        sentinels = js_src[js_src.index("_BAD_POINTER_VALUES"):]
+        sentinels = sentinels[:sentinels.index("];")]
+        self.assertEqual(sentinels.count("ptr("), 5)
+        for value in ("0xffffffffffffffff", "0xcccccccccccccccc",
+                      "0xcdcdcdcdcdcdcdcd", "0xdddddddddddddddd",
+                      "0xfeeefeeefeeefeee"):
+            self.assertIn(f"ptr('{value}')", sentinels)
+
 
 if __name__ == "__main__":
     unittest.main()
