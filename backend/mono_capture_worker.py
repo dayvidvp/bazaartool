@@ -7,6 +7,7 @@ message-pump thread, and writes NDJSON frames to stdout:
   {"kind": "status", "state": "...", "detail": "...", "hooked_count": 0}
   {"kind": "snapshot", "data": {...}}
   {"kind": "log", "level": "info|warn|error", "msg": "..."}
+  {"kind": "stop_phase", "phase": "stop_requested|...|exit", "t_ms": 0, "ts": 0.0}
 
 Snapshot merging & recovery logic adapted from hearn1/bazaar_coach (MIT).
 """
@@ -104,6 +105,31 @@ def _emit_status(
 
 def _emit_log(level: str, msg: str) -> None:
     _emit({"kind": "log", "level": level, "msg": msg})
+
+
+class StopClock:
+    """Meldt de fases van het stoppen, met de tijd sinds de stopvraag (HOME-192).
+
+    Zo is in backend.log te zien waar de tijd heen gaat, en of de agent al
+    ontladen was als de manager het proces toch moet beëindigen.
+    """
+
+    def __init__(self) -> None:
+        self._t0: float | None = None
+
+    def phase(self, name: str, error: str = "") -> None:
+        now = time.monotonic()
+        if self._t0 is None:
+            self._t0 = now
+        frame: dict[str, Any] = {
+            "kind": "stop_phase",
+            "phase": name,
+            "t_ms": round((now - self._t0) * 1000),
+            "ts": round(time.time(), 3),
+        }
+        if error:
+            frame["error"] = error
+        _emit(frame)
 
 
 def is_suspicious_template_id(template_id: Any) -> bool:
@@ -1132,16 +1158,21 @@ def _process_age_seconds(pid: int) -> float | None:
         return None
 
 
-def _start_stdin_watchdog(stop_event: threading.Event) -> None:
+def _start_stdin_watchdog(stop_event: threading.Event, clock: StopClock) -> None:
+    def _stop() -> None:
+        # Vóór set(), zodat deze fase altijd voor die van de hoofdthread komt.
+        clock.phase("stop_requested")
+        stop_event.set()
+
     def _watch() -> None:
         try:
             while not stop_event.is_set():
                 chunk = sys.stdin.readline()
                 if chunk == "":
-                    stop_event.set()
+                    _stop()
                     break
         except Exception:
-            stop_event.set()
+            _stop()
 
     t = threading.Thread(target=_watch, daemon=True, name="mono-stdin-watchdog")
     t.start()
@@ -1170,6 +1201,7 @@ def run_worker(
     work_queue: queue.Queue[tuple[str, Any]] = queue.Queue(maxsize=MAX_WORK_QUEUE)
     dropped_messages = [0]
     merger = SnapshotMerger()
+    clock = StopClock()
 
     def _on_sig(_signum: int, _frame: Any) -> None:
         stop_event.set()
@@ -1181,7 +1213,7 @@ def run_worker(
             pass
 
     if exit_on_stdin_eof:
-        _start_stdin_watchdog(stop_event)
+        _start_stdin_watchdog(stop_event, clock)
 
     def _dispatch_snapshot(gs: dict[str, Any]) -> None:
         merged = merger.merge_snapshot(gs)
@@ -1324,16 +1356,22 @@ def run_worker(
                     return 1
                 stop_event.wait(10.0)
         finally:
-            try:
-                if script is not None:
-                    script.unload()
-            except Exception:
-                pass
-            try:
-                if session is not None:
-                    session.detach()
-            except Exception:
-                pass
+            for name, close in (
+                ("unload", script.unload if script is not None else None),
+                ("detach", session.detach if session is not None else None),
+            ):
+                if close is None:
+                    continue
+                stopping = stop_event.is_set()
+                if stopping:
+                    clock.phase(f"{name}_start")
+                error = ""
+                try:
+                    close()
+                except Exception as exc:
+                    error = str(exc)
+                if stopping:
+                    clock.phase(f"{name}_end", error=error)
             try:
                 work_queue.put(("reset", None), timeout=1.0)
             except queue.Full:
@@ -1348,6 +1386,7 @@ def run_worker(
             waiting_announced = True
             stop_event.wait(2.0)
 
+    clock.phase("exit")
     return 0
 
 

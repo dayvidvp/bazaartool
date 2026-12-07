@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import unittest
 from pathlib import Path
@@ -12,7 +14,7 @@ from fastapi.testclient import TestClient
 from backend.config import GAME_DATA_DB
 from backend.gamedata import GameData
 from backend.log_watcher import RunState
-from backend.mono_capture_worker import SnapshotMerger
+from backend.mono_capture_worker import SnapshotMerger, StopClock
 from backend.mono_manager import MonoCaptureManager
 from backend.optimizer import recommend_offers
 
@@ -1465,6 +1467,28 @@ class TestMonoAndOverlay(unittest.TestCase):
                 self.assertIn("latest", body)
                 self.assertIn("history", body)
                 self.assertIn("match_stats", body)
+
+    def test_mono_stop_phases_logged_and_timeout_diagnosis(self) -> None:
+        async def _noop(*_args):
+            return None
+
+        manager = MonoCaptureManager(loop=None, on_snapshot=_noop, on_status_change=_noop)
+        self.assertIn("mogelijk nog geïnjecteerd", manager._stop_timeout_diagnosis())
+
+        out = io.StringIO()
+        clock = StopClock()
+        with contextlib.redirect_stdout(out):
+            for name in ("stop_requested", "unload_start", "unload_end", "detach_start"):
+                clock.phase(name)
+        with self.assertLogs("backend.mono_manager", level="INFO") as logs:
+            for line in out.getvalue().splitlines():
+                self.assertEqual(manager.handle_ndjson_line(line), "stop_phase")
+        self.assertEqual(len(logs.output), 4)
+        self.assertIn("mogelijk nog geïnjecteerd", manager._stop_timeout_diagnosis())
+        self.assertIn("detach_start", manager._stop_timeout_diagnosis())
+
+        manager.handle_ndjson_line('{"kind":"stop_phase","phase":"detach_end","t_ms":12}')
+        self.assertIn("agent al ontladen", manager._stop_timeout_diagnosis())
 
     def test_32_capture_mono_agent_supports_combat_sim_extraction(self) -> None:
         js_path = Path(__file__).resolve().parent.parent / "backend" / "capture_mono_agent.js"
