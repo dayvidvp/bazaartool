@@ -35,6 +35,7 @@ from .gamedata import GameData
 from .hotkeys import HotkeyListener
 from .i18n import SUPPORTED_LANGUAGES, set_language, t, tr
 from .icon_extractor import IconExtractor
+from .icon_worker import prefetch_in_subprocess
 from .log_watcher import LogWatcher, RunState, min_slots_for_socket_span
 from .mono_manager import MonoCaptureManager, is_frida_available, status_label
 from .ocr_scanner import HoverScanController, OcrScanner, OcrWorker, list_monitors
@@ -138,7 +139,9 @@ class AppContext:
         self.gamedata = GameData(GAME_DATA_DB)
         self.state = RunState(self.gamedata)
         self.builds_store = BuildsStore(self.gamedata)
-        self.icon_extractor = IconExtractor(self.gamedata, BAZAAR_DATA_DIR, ICONS_DIR)
+        self.icon_extractor = IconExtractor(
+            self.gamedata, BAZAAR_DATA_DIR, ICONS_DIR, extract_in_process=False
+        )
         self.visual_matcher = VisualCardMatcher(
             self.gamedata,
             self.icon_extractor,
@@ -649,11 +652,8 @@ async def lifespan(app: FastAPI):
 
     ctx._bg_tasks.append(asyncio.create_task(ctx.log_watcher.watch_loop()))
     ctx._bg_tasks.append(asyncio.create_task(ctx.stash_watch_loop()))
-    ctx._bg_tasks.append(
-        asyncio.create_task(asyncio.to_thread(ctx.visual_matcher.index_all_bundles))
-    )
-    ctx._bg_tasks.append(
-        asyncio.create_task(asyncio.to_thread(ctx.visual_matcher.ensure_skills_indexed))
+    art_task = asyncio.create_task(
+        prefetch_in_subprocess(ctx.icon_extractor, ctx.visual_matcher)
     )
     if ctx.builds_store.is_cache_stale():
 
@@ -679,6 +679,9 @@ async def lifespan(app: FastAPI):
         ctx._broadcast_task.cancel()
     for t in ctx._bg_tasks:
         t.cancel()
+    # Wachten, zodat de icoon-worker echt gestopt is voor de loop sluit
+    art_task.cancel()
+    await asyncio.gather(art_task, return_exceptions=True)
     ctx.ocr_worker.stop()
 
 
@@ -752,6 +755,11 @@ async def api_last_capture():
     )
 
 
+def _fallback_cache_control(c: AppContext) -> str:
+    # Tijdens de pre-extractie komt het echte icoon nog: niet laten cachen
+    return "no-store" if c.icon_extractor.prefetching else "public, max-age=3600"
+
+
 @app.get("/api/icons/{template_id}")
 async def api_item_icon(template_id: str):
     c = get_ctx()
@@ -768,7 +776,7 @@ async def api_item_icon(template_id: str):
     return Response(
         content=c.icon_extractor.fallback_svg(card),
         media_type="image/svg+xml",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": _fallback_cache_control(c)},
     )
 
 
@@ -788,7 +796,7 @@ async def api_skill_icon(skill_id: str):
     return Response(
         content=c.icon_extractor.fallback_skill_svg(sk),
         media_type="image/svg+xml",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": _fallback_cache_control(c)},
     )
 
 

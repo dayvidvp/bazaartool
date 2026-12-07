@@ -1,15 +1,23 @@
-"""On-demand official item artwork extractor from local The Bazaar Unity bundles."""
+"""Official item/skill artwork extractor from local The Bazaar Unity bundles.
+
+Een geladen bundle kost honderden MB's. De backend gebruikt daarom
+``extract_in_process=False`` en leest alleen bestanden; ``backend.icon_worker``
+doet het UnityPy-werk in een kortlevend subprocess (HOME-185).
+"""
 
 from __future__ import annotations
 
+import gc
+import hashlib
 import html
+import io
+import json
 import logging
 import re
 import threading
 import warnings
-from collections import OrderedDict
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from PIL import Image
 from rapidfuzz import fuzz
@@ -57,6 +65,11 @@ FALLBACK_BUNDLES = [
     "card_karnok_assets_all.bundle",
 ]
 
+SKILL_BUNDLE = "skills_assets_all.bundle"
+# Kaarten/skills zonder art, per gameversie. Ophogen bij gewijzigde matchlogica.
+MISSING_STATE_FILE = "missing.json"
+_EXTRACTOR_REVISION = 1
+
 _RE_MAT = re.compile(rb"CF_[SML]_(?:([A-Z]{2,4})_)?([A-Za-z0-9_]+)\.mat")
 _RE_ARTKEY_ASSET = re.compile(rb"([0-9a-f]{32}).{1,12}?([A-Za-z0-9_]+)_CardData\.asset", re.DOTALL)
 _RE_UNITY_VER = re.compile(rb"(\d{4}\.\d+\.\d+[a-z]\d+|\d{3,4}\.\d+\.\d+[a-z]\d+)")
@@ -89,7 +102,10 @@ class IconExtractor:
         gamedata: GameData,
         bazaar_data_dir: Path | None,
         icons_dir: Path,
+        extract_in_process: bool = True,
     ) -> None:
+        self.extract_in_process = extract_in_process
+        self.prefetching = False  # True zolang de icoon-worker draait
         self.gamedata = gamedata
         self.bazaar_data_dir = bazaar_data_dir
         self.icons_dir = icons_dir
@@ -106,8 +122,8 @@ class IconExtractor:
         self._missing_ids: set[str] = set()
         self._missing_skill_ids: set[str] = set()
         self._artkey_info: dict[str, tuple[str, str, str]] = {}  # art_key -> (mat_stem, hero_code, card_stem)
-        self._env_cache: OrderedDict[str, tuple[Any, dict[str, Any], dict[str, Any]]] = OrderedDict()
-        self._skill_env: Any | None = None
+        # Hooguit één geladen kaartbundle: (pad, exact_idx, stem_idx)
+        self._bundle_cache: tuple[str, dict[str, Any], dict[str, Any]] | None = None
         self._skill_idx: dict[str, Any] | None = None
         self._skill_stem_idx: dict[str, Any] | None = None
         self._unity_version: str = self._detect_unity_version()
@@ -194,10 +210,12 @@ class IconExtractor:
         self, bundle_path: Path
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         key = str(bundle_path)
-        if key in self._env_cache:
-            self._env_cache.move_to_end(key)
-            _, exact_idx, stem_idx = self._env_cache[key]
-            return exact_idx, stem_idx
+        if self._bundle_cache and self._bundle_cache[0] == key:
+            return self._bundle_cache[1], self._bundle_cache[2]
+        if self._bundle_cache:
+            # Eerst vrijgeven, zodat er nooit twee bundles tegelijk in RAM staan
+            self._bundle_cache = None
+            gc.collect()
 
         import UnityPy
 
@@ -279,10 +297,15 @@ class IconExtractor:
                     stem_idx.setdefault(nm, main_tex_obj)
                 exact_idx.setdefault(f"{mname.lower()}_d", main_tex_obj)
 
-        self._env_cache[key] = (env, exact_idx, stem_idx)
-        while len(self._env_cache) > 2:
-            self._env_cache.popitem(last=False)
+        self._bundle_cache = (key, exact_idx, stem_idx)
         return exact_idx, stem_idx
+
+    def release_bundles(self) -> None:
+        """Laat alle geladen bundles los (referentiecycli: expliciet collecten)."""
+        self._bundle_cache = None
+        self._skill_idx = None
+        self._skill_stem_idx = None
+        gc.collect()
 
     def _match_card_in_indices(
         self,
@@ -341,11 +364,44 @@ class IconExtractor:
         exact_idx, stem_idx = self._load_bundle_index(bundle_path)
         return self._match_card_in_indices(card, exact_idx, stem_idx)
 
+    @staticmethod
+    def _item_webp(obj: Any) -> bytes:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            img: Image.Image = obj.read().image
+        # Drop Unity alpha channel (used for emissive/parallax mask, not transparency)
+        img = img.convert("RGB")
+        max_h = 240
+        if img.height > max_h:
+            new_w = max(1, int(img.width * (max_h / img.height)))
+            img = img.resize((new_w, max_h), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="WEBP", quality=86, method=4)
+        return buf.getvalue()
+
+    @staticmethod
+    def _skill_webp(obj: Any) -> bytes:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            img: Image.Image = obj.read().image.convert("RGB")
+        max_sz = 192
+        if img.width > max_sz or img.height > max_sz:
+            img = img.resize((max_sz, max_sz), Image.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        img.save(buf, format="WEBP", quality=86, method=4)
+        return buf.getvalue()
+
+    @staticmethod
+    def _write_atomic(out_path: Path, data: bytes) -> None:
+        tmp_path = out_path.with_name(out_path.name + ".tmp")
+        tmp_path.write_bytes(data)
+        tmp_path.replace(out_path)
+
     def get_or_extract_icon(self, card: CardItem) -> Path | None:
         out_path = self.icons_dir / f"{card.id}.webp"
         if out_path.exists():
             return out_path
-        if card.id in self._missing_ids:
+        if not self.extract_in_process or card.id in self._missing_ids:
             return None
 
         with self._lock:
@@ -364,18 +420,7 @@ class IconExtractor:
                     obj = self._find_texture_obj(card, bpath)
                     if obj is None:
                         continue
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("ignore")
-                        img: Image.Image = obj.read().image
-                    # Drop Unity alpha channel (used for emissive/parallax mask, not transparency)
-                    img = img.convert("RGB")
-                    max_h = 240
-                    if img.height > max_h:
-                        new_w = max(1, int(img.width * (max_h / img.height)))
-                        img = img.resize((new_w, max_h), Image.Resampling.LANCZOS)
-                    tmp_path = out_path.with_suffix(".tmp.webp")
-                    img.save(tmp_path, format="WEBP", quality=86, method=4)
-                    tmp_path.replace(out_path)
+                    self._write_atomic(out_path, self._item_webp(obj))
                     return out_path
                 except Exception as exc:
                     logger.debug("Icon extract fout voor %s in %s: %s", card.title, bpath.name, exc)
@@ -455,7 +500,7 @@ class IconExtractor:
             / "StreamingAssets"
             / "aa"
             / "StandaloneWindows64"
-            / "skills_assets_all.bundle"
+            / SKILL_BUNDLE
         )
         if not bpath.exists():
             self._skill_idx, self._skill_stem_idx = {}, {}
@@ -467,7 +512,6 @@ class IconExtractor:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             env = UnityPy.load(str(bpath))
-        self._skill_env = env
 
         idx: dict[str, Any] = {}
         stem_idx: dict[str, Any] = {}
@@ -506,7 +550,7 @@ class IconExtractor:
         out_path = self.icons_dir / f"skill_{skill.id}.webp"
         if out_path.exists():
             return out_path
-        if skill.id in self._missing_skill_ids:
+        if not self.extract_in_process or skill.id in self._missing_skill_ids:
             return None
 
         with self._lock:
@@ -519,15 +563,7 @@ class IconExtractor:
                 self._missing_skill_ids.add(skill.id)
                 return None
             try:
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore")
-                    img: Image.Image = obj.read().image.convert("RGB")
-                max_sz = 192
-                if img.width > max_sz or img.height > max_sz:
-                    img = img.resize((max_sz, max_sz), Image.Resampling.LANCZOS)
-                tmp_path = out_path.with_suffix(".tmp.webp")
-                img.save(tmp_path, format="WEBP", quality=86, method=4)
-                tmp_path.replace(out_path)
+                self._write_atomic(out_path, self._skill_webp(obj))
                 return out_path
             except Exception as exc:
                 logger.debug("Skill icon extract fout voor %s: %s", skill.title, exc)
@@ -558,6 +594,126 @@ class IconExtractor:
                         continue
                 out.append((sk, decoded_by_pid[pid]))
         return out
+
+    # --- Pre-extractie (draait in backend.icon_worker) -----------------------
+
+    def skill_bundle_path(self) -> Path | None:
+        if not self.bazaar_data_dir:
+            return None
+        path = self.bazaar_data_dir / "StreamingAssets" / "aa" / "StandaloneWindows64" / SKILL_BUNDLE
+        return path if path.exists() else None
+
+    def _art_version(self) -> str:
+        """Vingerafdruk van de art-bestanden; verandert bij een game-update."""
+        paths = self.get_bundle_paths()
+        skill_bundle = self.skill_bundle_path()
+        if skill_bundle:
+            paths.append(skill_bundle)
+        parts = [str(_EXTRACTOR_REVISION)]
+        for p in paths:
+            st = p.stat()
+            parts.append(f"{p.name}:{st.st_size}:{st.st_mtime_ns}")
+        return hashlib.sha1("|".join(parts).encode("utf-8")).hexdigest()
+
+    def _read_missing(self, version: str) -> tuple[set[str], set[str]]:
+        try:
+            state = json.loads((self.icons_dir / MISSING_STATE_FILE).read_text(encoding="utf-8"))
+            if state["version"] == version:
+                return set(state["items"]), set(state["skills"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return set(), set()
+
+    def pending_prefetch(self) -> tuple[list[CardItem], list[SkillCard]]:
+        """Items en skills zonder icoon die nog niet als 'geen art' bekend zijn."""
+        if not self.get_bundle_paths():
+            return [], []
+        missing_items, missing_skills = self._read_missing(self._art_version())
+        have = {p.name for p in self.icons_dir.glob("*.webp")}
+        items = [
+            c
+            for c in self.gamedata.items_by_id.values()
+            if f"{c.id}.webp" not in have and c.id not in missing_items
+        ]
+        skills = [
+            s
+            for s in self.gamedata.skills_by_id.values()
+            if f"skill_{s.id}.webp" not in have and s.id not in missing_skills
+        ]
+        return items, skills
+
+    def prefetch_icons(self, after_bundle: Callable[[Path], Any] | None = None) -> None:
+        """Extraheer alle ontbrekende iconen, met hooguit één bundle tegelijk in RAM.
+
+        ``after_bundle`` wordt aangeroepen zolang de kaartbundle nog geladen is.
+        """
+        items, skills = self.pending_prefetch()
+        if not items and not skills:
+            return
+        version = self._art_version()
+        missing_items, missing_skills = self._read_missing(version)
+        complete = True
+
+        try:
+            for skill in skills:
+                obj = self._find_skill_texture_obj(skill)
+                if obj is None:
+                    missing_skills.add(skill.id)
+                    continue
+                try:
+                    self._write_atomic(self.icons_dir / f"skill_{skill.id}.webp", self._skill_webp(obj))
+                except Exception as exc:
+                    logger.debug("Skill icon extract fout voor %s: %s", skill.title, exc)
+                    missing_skills.add(skill.id)
+        except Exception as exc:
+            complete = False
+            logger.warning("Kon skill-bundle niet verwerken: %s", exc)
+        obj = None
+        self.release_bundles()
+
+        # Zelfde voorkeursvolgorde als get_or_extract_icon. Een match uit een minder
+        # geschikte bundle wordt pas op het einde geschreven: wordt de worker
+        # afgebroken, dan blijft er geen verkeerd icoon op schijf achter.
+        ranks = {c.id: {p: i for i, p in enumerate(self._candidate_bundles(c))} for c in items}
+        best: dict[str, int] = {}
+        deferred: dict[str, bytes] = {}
+        for bpath in self.get_bundle_paths() if items else []:
+            try:
+                exact_idx, stem_idx = self._load_bundle_index(bpath)
+                for card in items:
+                    rank = ranks[card.id].get(bpath)
+                    if rank is None or rank >= best.get(card.id, len(ranks[card.id])):
+                        continue
+                    obj = self._match_card_in_indices(card, exact_idx, stem_idx)
+                    if obj is None:
+                        continue
+                    try:
+                        data = self._item_webp(obj)
+                    except Exception as exc:
+                        logger.debug("Icon extract fout voor %s in %s: %s", card.title, bpath.name, exc)
+                        continue
+                    best[card.id] = rank
+                    if rank == 0:
+                        self._write_atomic(self.icons_dir / f"{card.id}.webp", data)
+                        deferred.pop(card.id, None)
+                    else:
+                        deferred[card.id] = data
+                if after_bundle:
+                    after_bundle(bpath)
+            except Exception as exc:
+                complete = False
+                logger.warning("Kon bundle %s niet verwerken: %s", bpath.name, exc)
+            exact_idx = stem_idx = obj = None
+            self.release_bundles()
+
+        for card_id, data in deferred.items():
+            self._write_atomic(self.icons_dir / f"{card_id}.webp", data)
+
+        # Bij een mislukte bundle niets als "geen art" vastleggen: volgende start opnieuw
+        if complete:
+            missing_items.update(c.id for c in items if c.id not in best)
+            state = {"version": version, "items": sorted(missing_items), "skills": sorted(missing_skills)}
+            self._write_atomic(self.icons_dir / MISSING_STATE_FILE, json.dumps(state).encode("utf-8"))
 
     def fallback_skill_svg(self, skill: SkillCard) -> str:
         words = [w for w in re.split(r"[\s\-]+", skill.title) if w]

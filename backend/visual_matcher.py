@@ -217,17 +217,19 @@ class VisualCardMatcher:
             with gzip.open(self.cache_path, "rt", encoding="utf-8") as f:
                 payload = json.load(f)
             self._indexed_bundles = set(payload.get("indexed_bundles") or [])
+            fps = dict(self._fps_by_id)
             for tid, rec in (payload.get("items") or {}).items():
                 raw14 = base64.b64decode(rec["b64"])
                 if len(raw14) != 14 * 14 * 3:
                     continue
-                self._fps_by_id[tid] = _build_fp_from_raw14(
+                fps[tid] = _build_fp_from_raw14(
                     template_id=tid,
                     title=rec["title"],
                     slots=int(rec["slots"]),
                     heroes=rec.get("heroes") or [],
                     raw14=raw14,
                 )
+            self._fps_by_id = fps
             self._rebuild_slot_index()
             logger.info(
                 "VisualCardMatcher cache geladen: %d fingerprints (%d bundels)",
@@ -267,17 +269,19 @@ class VisualCardMatcher:
             with gzip.open(self.skill_cache_path, "rt", encoding="utf-8") as f:
                 payload = json.load(f)
             self._skills_indexed = bool(payload.get("indexed", False))
+            fps = dict(self._skill_fps_by_id)
             for tid, rec in (payload.get("skills") or {}).items():
                 raw14 = base64.b64decode(rec["b64"])
                 if len(raw14) != 14 * 14 * 3:
                     continue
-                self._skill_fps_by_id[tid] = _build_fp_from_raw14(
+                fps[tid] = _build_fp_from_raw14(
                     template_id=tid,
                     title=rec["title"],
                     slots=1,
                     heroes=rec.get("heroes") or [],
                     raw14=raw14,
                 )
+            self._skill_fps_by_id = fps
             logger.info(
                 "Skill fingerprints geladen: %d skills", len(self._skill_fps_by_id)
             )
@@ -303,7 +307,28 @@ class VisualCardMatcher:
         except Exception as exc:
             logger.warning("Kon skill fingerprints cache niet opslaan: %s", exc)
 
+    def needs_indexing(self) -> bool:
+        paths = self.icon_extractor.get_bundle_paths()
+        if any(p.name not in self._indexed_bundles for p in paths):
+            return True
+        has_skills = self._skills_indexed and bool(self._skill_fps_by_id)
+        return not has_skills and self.icon_extractor.skill_bundle_path() is not None
+
+    def reload_cache(self) -> None:
+        """Lees de door de icoon-worker geschreven fingerprints in."""
+        with self._lock:
+            self._load_cache()
+            self._load_skill_cache()
+
+    def index_bundle(self, bpath: Path) -> None:
+        with self._lock:
+            if bpath.name not in self._indexed_bundles:
+                self._index_bundle_unlocked(bpath)
+                self._save_cache_unlocked()
+
     def ensure_skills_indexed(self) -> int:
+        if not self.icon_extractor.extract_in_process:
+            return len(self._skill_fps_by_id)
         if self._skills_indexed and self._skill_fps_by_id:
             return len(self._skill_fps_by_id)
         with self._lock:
@@ -361,6 +386,8 @@ class VisualCardMatcher:
         return added
 
     def ensure_hero_indexed(self, hero: str = "") -> None:
+        if not self.icon_extractor.extract_in_process:
+            return
         target_names: list[str] = []
         if hero and hero in HERO_TO_BUNDLE:
             target_names.append(HERO_TO_BUNDLE[hero])
@@ -380,6 +407,8 @@ class VisualCardMatcher:
                 self._save_cache_unlocked()
 
     def index_all_bundles(self) -> int:
+        if not self.icon_extractor.extract_in_process:
+            return len(self._fps_by_id)
         paths = self.icon_extractor.get_bundle_paths()
         if not paths:
             return 0
