@@ -2011,5 +2011,16 @@ class TestMonoAndOverlay(unittest.TestCase):
         ]
         self.assertEqual(public_non_callable, [])
 
+    def test_43_overlay_battle_end_shield_i18n_and_render(self) -> None:
+        root_dir = Path(__file__).resolve().parent.parent
+        i18n_js = (root_dir / "static" / "i18n.js").read_text(encoding="utf-8")
+        overlay_js = (root_dir / "static" / "overlay.js").read_text(encoding="utf-8")
+
+        self.assertIn('"ov.battle_end_shield": "🛡️ Eind-shield {shield}"', i18n_js)
+        self.assertIn('"ov.battle_end_shield": "🛡️ End shield {shield}"', i18n_js)
+        self.assertIn('t("ov.battle_end_shield", { shield: fmtNum(lastPt.p_sh ?? 0) })', overlay_js)
+        self.assertIn('t("ov.battle_end_shield", { shield: fmtNum(lastPt.o_sh ?? 0) })', overlay_js)
+
+
 if __name__ == "__main__":
     unittest.main()

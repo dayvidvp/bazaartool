@@ -983,12 +983,18 @@
     const statusPill = isCombatPhase
       ? `<span class="battle-live-pill">● ${escapeHtml(t("common.live"))}</span>`
       : `<span class="battle-live-pill idle">${latest.won ? `🏆 ${escapeHtml(t("common.win_upper"))}` : `💀 ${escapeHtml(t("common.loss_upper"))}`}</span>`;
+    const pEndShield = lastPt
+      ? ` · ${t("ov.battle_end_shield", { shield: fmtNum(lastPt.p_sh ?? 0) })}`
+      : "";
+    const oEndShield = lastPt
+      ? ` · ${t("ov.battle_end_shield", { shield: fmtNum(lastPt.o_sh ?? 0) })}`
+      : "";
     const pHpSub = lastPt && lastPt.p_hp !== null && lastPt.p_hp !== undefined
-      ? t("ov.battle_end_hp", { hp: fmtNum(lastPt.p_hp), max: fmtNum(latest.player_health_max || 0) })
-      : t("ov.battle_max_hp", { max: fmtNum(latest.player_health_max || 0) });
+      ? `${t("ov.battle_end_hp", { hp: fmtNum(lastPt.p_hp), max: fmtNum(latest.player_health_max || 0) })}${pEndShield}`
+      : `${t("ov.battle_max_hp", { max: fmtNum(latest.player_health_max || 0) })}${pEndShield}`;
     const oHpSub = lastPt && lastPt.o_hp !== null && lastPt.o_hp !== undefined
-      ? t("ov.battle_end_hp", { hp: fmtNum(lastPt.o_hp), max: fmtNum(latest.opponent_health_max || 0) })
-      : t("ov.battle_max_hp", { max: fmtNum(latest.opponent_health_max || 0) });
+      ? `${t("ov.battle_end_hp", { hp: fmtNum(lastPt.o_hp), max: fmtNum(latest.opponent_health_max || 0) })}${oEndShield}`
+      : `${t("ov.battle_max_hp", { max: fmtNum(latest.opponent_health_max || 0) })}${oEndShield}`;
 
     const html = `
       <div class="stats-banner ${latest.won ? "won" : "lost"}">

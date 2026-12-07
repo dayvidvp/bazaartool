@@ -365,6 +365,7 @@
     "ov.battle_empty_html":
       "Nog geen actieve battle.<br>Zodra een PvP- of PvE-gevecht start verschijnen hier beide kanten, HP-verloop, en live stats.",
     "ov.battle_end_hp": "Eind-HP {hp}/{max}",
+    "ov.battle_end_shield": "🛡️ Eind-shield {shield}",
     "ov.battle_max_hp": "Max HP {max}",
     "ov.battle_h2h_total_dmg": "Totale Damage",
     "ov.battle_h2h_direct_burn_psn": "Direct / Burn / Poison",
@@ -745,6 +746,7 @@
     "ov.battle_empty_html":
       "No active battle yet.<br>Once a PvP or PvE fight starts, both sides, HP timeline, and live stats will appear here.",
     "ov.battle_end_hp": "End HP {hp}/{max}",
+    "ov.battle_end_shield": "🛡️ End shield {shield}",
     "ov.battle_max_hp": "Max HP {max}",
     "ov.battle_h2h_total_dmg": "Total Damage",
     "ov.battle_h2h_direct_burn_psn": "Direct / Burn / Poison",
