@@ -67,14 +67,10 @@ let _cachedDataVersion = null;
 let _lastSeenRunState = null;
 let _lastSeenHero = null;
 let _cachedTheBazaarDataKlass = null;
-let _lastLiveSkillsReadMs = 0;
-let _lastLiveSkillsState = null;
 let _lastLiveSkillsResult = null;
-let _loggedLiveSkillsProbe = false;
 let _loggedLiveInventoryProbe = false;
 let _liveInventoryTimer = null;
 let _lastLiveInventorySig = '';
-const LIVE_SKILLS_MIN_INTERVAL_MS = 2000;
 let snapshotCounter = 0;
 // Deferred Player.Attributes: enumerate off the game thread via setImmediate.
 // If the deferred decode returns empty or throws, force a sync read on the next
@@ -451,48 +447,30 @@ function isKnownBadPointer(ptrValue) {
     }
 }
 
-// QW2: Persist range cache across hook calls â€” managed heap pages are stable during a running game.
-// Cache is no longer cleared per invocation; instead, a simple size cap evicts the oldest half
-// when entries exceed 256. The existing try/catch in isReadableAddress handles unmapped-page edge cases.
-const _rangeCache = {};
-const _rangeCacheKeys = []; // insertion-order key list for LRU-style eviction
-const _RANGE_CACHE_MAX = 256;
-const _RANGE_CACHE_TTL_MS = 1000;
-let _rangeCacheHits = 0;
-let _rangeCacheMisses = 0;
-function resetRangeCache() {
-    // QW2: no-op â€” cache is now persistent across hook calls. Kept to avoid ReferenceErrors.
-}
+// HOME-188: VirtualQuery costs ~1 us regardless of process size. Frida's
+// Process.findRangeByAddress walks every region of the game (milliseconds per
+// call), which made CombatSim parses take up to 25 s. No cache, so no stale
+// "readable" answers. 'exclusive' keeps the JS lock, so _mbi is never shared.
+const _virtualQuery = new NativeFunction(
+    Process.getModuleByName('kernel32.dll').getExportByName('VirtualQuery'),
+    'uint32', ['pointer', 'pointer', 'size_t'], {scheduling: 'exclusive'});
+const _MBI_SIZE = 48; // MEMORY_BASIC_INFORMATION (x64)
+const _mbi = Memory.alloc(_MBI_SIZE);
+const _MEM_COMMIT = 0x1000;
+const _PAGE_NOACCESS_OR_GUARD = 0x01 | 0x100;
+const _PAGE_READABLE = 0x02 | 0x04 | 0x08 | 0x20 | 0x40 | 0x80;
 
 function isReadableAddress(ptrValue, size) {
     try {
         if (isKnownBadPointer(ptrValue)) return false;
-        // Cache lookup on page-aligned address (4KB pages)
-        const pageKey = ptrValue.and(ptr('0xFFFFFFFFFFFFF000')).toString();
-        let range;
-        const _now = Date.now();
-        const _cached = _rangeCache[pageKey];
-        // Entries expire quickly: the GC/allocator does release and remap heap
-        // pages, so a stale "readable" answer could let a bad pointer through.
-        if (_cached !== undefined && (_now - _cached.t) < _RANGE_CACHE_TTL_MS) {
-            range = _cached.range;
-            _rangeCacheHits++;
-        } else {
-            range = Process.findRangeByAddress(ptrValue);
-            // QW2: cap cache at _RANGE_CACHE_MAX â€” evict oldest half when full
-            if (_rangeCacheKeys.length >= _RANGE_CACHE_MAX) {
-                const evict = _rangeCacheKeys.splice(0, _RANGE_CACHE_MAX >> 1);
-                for (const k of evict) delete _rangeCache[k];
-            }
-            if (!(pageKey in _rangeCache)) _rangeCacheKeys.push(pageKey);
-            _rangeCache[pageKey] = {range: range, t: _now};
-            _rangeCacheMisses++;
-        }
-        if (!range || String(range.protection || '').indexOf('r') === -1) return false;
+        if (_virtualQuery(ptrValue, _mbi, _MBI_SIZE) === 0) return false;
+        if (_mbi.add(32).readU32() !== _MEM_COMMIT) return false;
+        const protect = _mbi.add(36).readU32();
+        if ((protect & _PAGE_NOACCESS_OR_GUARD) !== 0 || (protect & _PAGE_READABLE) === 0) return false;
         const bytes = size || 1;
         if (bytes <= 1) return true;
-        const maxStart = range.base.add(Math.max(0, range.size - bytes));
-        return ptrValue.compare(maxStart) <= 0;
+        const regionEnd = _mbi.readPointer().add(_mbi.add(24).readU64().toNumber());
+        return ptrValue.add(bytes).compare(regionEnd) <= 0;
     } catch (e) {
         return false;
     }
@@ -1940,46 +1918,6 @@ function extractObjectPtrsFromCollection(colPtr, depth) {
     }
 }
 
-function readLivePlayerSkills() {
-    try {
-        if (!_cachedTheBazaarDataKlass) {
-            const k = findClass('TheBazaar', 'Data');
-            if (k && !k.isNull()) _cachedTheBazaarDataKlass = k;
-        }
-        if (!_cachedTheBazaarDataKlass) return null;
-        const runPtr = readStaticObjectField(_cachedTheBazaarDataKlass, ['<Run>k__BackingField', 'Run']);
-        if (!runPtr) return null;
-        const playerPtr = readDynamicObjectField(runPtr, ['<Player>k__BackingField', 'Player']);
-        if (!playerPtr) return null;
-        const skillsPtr = readDynamicObjectField(playerPtr, ['<Skills>k__BackingField', 'Skills']);
-        if (!skillsPtr) return null;
-
-        const itemPtrs = extractObjectPtrsFromCollection(skillsPtr, 0);
-        const out = [];
-        const seen = {};
-        for (let i = 0; i < itemPtrs.length; i++) {
-            const sk = readSkillInstanceCard(itemPtrs[i]);
-            if (!sk) continue;
-            const key = sk.instance_id || sk.template_id;
-            if (seen[key]) continue;
-            seen[key] = true;
-            out.push(sk);
-        }
-        if (out.length === 0 && !_loggedLiveSkillsProbe) {
-            _loggedLiveSkillsProbe = true;
-            try {
-                const skKlass = mono_object_get_class(skillsPtr);
-                const skName = skKlass && !skKlass.isNull() ? classFullName(skKlass) : '?';
-                const skFields = skKlass && !skKlass.isNull() ? describeFieldLayout(getDynamicFieldsForKlass(skKlass)) : '';
-                send({type:'info', msg:'Live skills probe: class=' + skName + ' ptrs=' + itemPtrs.length + ' fields={' + skFields + '}'});
-            } catch (e) {}
-        }
-        return out;
-    } catch (e) {
-        return null;
-    }
-}
-
 function readDynamicMaybeNullableI32Field(objPtr, names) {
     try {
         const field = findDynamicField(objPtr, names);
@@ -2710,7 +2648,6 @@ function emitLivePlayerInventory(force) {
         _lastLiveInventorySig = sig;
         if (inv.player_skills.length > 0) {
             _lastLiveSkillsResult = inv.player_skills.slice();
-            _lastLiveSkillsReadMs = Date.now();
         }
         send({
             type: 'live_player_inventory',
@@ -2788,7 +2725,6 @@ function readGameSimFast(dataPtr, includeCards, includePlayerAttrs, includeTempl
                     _lastSeenRunState = r.state.state;
                     if (r.state.state === 'NewRun') {
                         _lastLiveSkillsResult = null;
-                        _lastLiveSkillsState = null;
                         _lastLiveInventorySig = '';
                         _lastGoodAttrs = null;
                         _lastAttrsSyncState = null;
@@ -2828,7 +2764,6 @@ function readGameSimFast(dataPtr, includeCards, includePlayerAttrs, includeTempl
                             _lastGoodAttrs = null;
                             _lastAttrsSyncState = null;
                             _lastLiveSkillsResult = null;
-                            _lastLiveSkillsState = null;
                             _lastLiveInventorySig = '';
                         }
                         _lastSeenHero = mappedHero;
@@ -2914,40 +2849,20 @@ function readGameSimFast(dataPtr, includeCards, includePlayerAttrs, includeTempl
             }
         }
 
-        // --- Template events (synchronous for small non-combat lists; combat is always deferred) ---
+        // --- Template events (deferred: decoding them is too slow for the game thread) ---
         if (includeTemplateEvents && shouldReadActionTemplateEvents(r)) {
             const eventsPtr = _fastReadObjPtr(dataPtr, dataFields, 'Events');
             if (eventsPtr) {
-                let eventsSize = null;
-                try {
-                    const evListFields = _getBatchOffsets(eventsPtr);
-                    if (evListFields) {
-                        eventsSize = _fastReadI32(eventsPtr, evListFields, '_size');
-                        if (eventsSize === null || eventsSize === undefined) eventsSize = _fastReadI32(eventsPtr, evListFields, 'size');
-                        if (eventsSize === null || eventsSize === undefined) eventsSize = _fastReadI32(eventsPtr, evListFields, '_count');
-                        if (eventsSize === null || eventsSize === undefined) eventsSize = _fastReadI32(eventsPtr, evListFields, 'count');
-                    }
-                } catch (e) { eventsSize = null; }
-
-                const evState = (r.state && r.state.state) || _lastSeenRunState;
-                const isCombatState = (evState === 'Combat' || evState === 'PVPCombat');
-                if (!isCombatState && eventsSize !== null && eventsSize > 0 && eventsSize <= 32) {
-                    const templateEvents = readGameSimTemplateEventsFromList(eventsPtr);
-                    if (templateEvents.length > 0) {
-                        r.card_template_events = templateEvents;
-                        sawAny = true;
-                    }
-                } else if (eventsSize === null || eventsSize > 0) {
-                    const _snapshotId = snapshotCounter + 1;
-                    deferPinned([eventsPtr], function() {
-                        try {
-                            const templateEvents = readGameSimTemplateEventsFromList(eventsPtr);
-                            if (templateEvents.length > 0) {
-                                send({type:'deferred_template_events', snapshot_id:_snapshotId, card_template_events:templateEvents});
-                            }
-                        } catch (e) { send({type:'debug', msg:'deferred-template-events:' + e}); }
-                    });
-                }
+                const _snapshotId = snapshotCounter + 1;
+                const deferred = deferPinned([eventsPtr], function() {
+                    try {
+                        const templateEvents = readGameSimTemplateEventsFromList(eventsPtr);
+                        if (templateEvents.length > 0) {
+                            send({type:'deferred_template_events', snapshot_id:_snapshotId, card_template_events:templateEvents});
+                        }
+                    } catch (e) { send({type:'debug', msg:'deferred-template-events:' + e}); }
+                });
+                if (deferred) sawAny = true;
             }
         }
 
@@ -2975,30 +2890,10 @@ function readGameSimFast(dataPtr, includeCards, includePlayerAttrs, includeTempl
             }
         }
 
-        // --- Live player skills (from TheBazaar.Data.Run.Player.Skills) ---
-        if (r.player_skills.length === 0) {
-            const nowSkills = Date.now();
-            const hasSkillEvent = !!(r.card_template_events && r.card_template_events.some(function(ev) {
-                return ev && (ev.event_type === 'skill_equipped' || ev.card_type === 'Skill');
-            }));
-            const currSkState = r.state.state || _lastSeenRunState;
-            const needSkillsRefresh =
-                hasSkillEvent ||
-                _lastLiveSkillsResult === null ||
-                (currSkState && currSkState !== _lastLiveSkillsState) ||
-                (nowSkills - _lastLiveSkillsReadMs) >= LIVE_SKILLS_MIN_INTERVAL_MS;
-            if (needSkillsRefresh) {
-                const liveSkills = readLivePlayerSkills();
-                if (liveSkills !== null) {
-                    _lastLiveSkillsResult = liveSkills;
-                    _lastLiveSkillsReadMs = nowSkills;
-                    if (currSkState) _lastLiveSkillsState = currSkState;
-                }
-            }
-            if (_lastLiveSkillsResult && _lastLiveSkillsResult.length > 0) {
-                r.player_skills = _lastLiveSkillsResult.slice();
-                sawAny = true;
-            }
+        // --- Player skills: last result of the off-thread live inventory sync ---
+        if (_lastLiveSkillsResult && _lastLiveSkillsResult.length > 0) {
+            r.player_skills = _lastLiveSkillsResult.slice();
+            sawAny = true;
         }
         scheduleLiveInventorySync(250);
     } catch (e) {
@@ -3106,10 +3001,10 @@ function getArgClassName(argPtr){
         const key=argPtr.toString();
         const cached=_argClassNameCache.get(key);
         if(cached!==undefined)return cached||null;
-        if(Process.findRangeByAddress(argPtr)===null){_setArgClassNameCache(key,'');return null;}
+        if(!isReadablePointer(argPtr)){_setArgClassNameCache(key,'');return null;}
         const klass=mono_object_get_class(argPtr);
         if(!klass||klass.isNull()){_setArgClassNameCache(key,'');return null;}
-        if(Process.findRangeByAddress(klass)===null){_setArgClassNameCache(key,'');return null;}
+        if(!isReadablePointer(klass)){_setArgClassNameCache(key,'');return null;}
         const name=classFullName(klass);
         _setArgClassNameCache(key,name||'');
         return name;
@@ -3364,7 +3259,7 @@ function tryExtractSnapshot(method,args){
     return{snapshot:null,reason:'no-matching-arg'};
 }
 
-function hookMethod(method){const c=mono_compile_method(method.ptr);if(!c||c.isNull()){send({type:'error',msg:'JIT fail: '+formatMethod(method)});return false;}const codeKey=c.toString();if(hookedCode[codeKey])return hookedCode[codeKey]==='capture';hookedCode[codeKey]='capture';send({type:'info',msg:'Hooking '+formatMethod(method)+' at '+c});Interceptor.attach(c,{onEnter:function(args){const t0=Date.now();let t1=t0;try{resetRangeCache();const methodKey=formatMethod(method);captureCallCounts[methodKey]=(captureCallCounts[methodKey]||0)+1;const callCount=captureCallCounts[methodKey];const hit=tryExtractSnapshot(method,args);t1=Date.now();const status=hit&&hit.reason?hit.reason:'no-result';if(VERBOSE_HOOK_CALLS&&(callCount<=5||callCount%10===0)){send({type:'capture_call',method:methodKey,count:callCount,status:status,hook_duration:t1-t0});}if((t1-t0)>=SLOW_HOOK_MS){send({type:'perf',stage:'hook',hook:methodKey,hook_duration:t1-t0,call_count:callCount,status:status});}const snap=hit&&hit.snapshot?hit.snapshot:null;if(!snap)return;const messageId=hit&&hit.message_id?hit.message_id:snap.message_id;if(messageId)rememberMessageId(messageId);snapshotCounter++;snap.id=snapshotCounter;snap.hook=method.name;snap.hook_source=hit&&hit.source?hit.source:null;snap.timestamp=Date.now();snap.t_hook=t0;snap.hook_duration=t1-t0;snap.hook_method=method.name;send({type:'game_state',data:snap});}catch(e){t1=Date.now();send({type:'error',msg:method.name+': '+e+' (hook_duration='+(t1-t0)+'ms)'});}}});return true;}
+function hookMethod(method){const c=mono_compile_method(method.ptr);if(!c||c.isNull()){send({type:'error',msg:'JIT fail: '+formatMethod(method)});return false;}const codeKey=c.toString();if(hookedCode[codeKey])return hookedCode[codeKey]==='capture';hookedCode[codeKey]='capture';send({type:'info',msg:'Hooking '+formatMethod(method)+' at '+c});Interceptor.attach(c,{onEnter:function(args){const t0=Date.now();let t1=t0;try{const methodKey=formatMethod(method);captureCallCounts[methodKey]=(captureCallCounts[methodKey]||0)+1;const callCount=captureCallCounts[methodKey];const hit=tryExtractSnapshot(method,args);t1=Date.now();const status=hit&&hit.reason?hit.reason:'no-result';if(VERBOSE_HOOK_CALLS&&(callCount<=5||callCount%10===0)){send({type:'capture_call',method:methodKey,count:callCount,status:status,hook_duration:t1-t0});}if((t1-t0)>=SLOW_HOOK_MS){send({type:'perf',stage:'hook',hook:methodKey,hook_duration:t1-t0,call_count:callCount,status:status});}const snap=hit&&hit.snapshot?hit.snapshot:null;if(!snap)return;const messageId=hit&&hit.message_id?hit.message_id:snap.message_id;if(messageId)rememberMessageId(messageId);snapshotCounter++;snap.id=snapshotCounter;snap.hook=method.name;snap.hook_source=hit&&hit.source?hit.source:null;snap.timestamp=Date.now();snap.t_hook=t0;snap.hook_duration=t1-t0;snap.hook_method=method.name;send({type:'game_state',data:snap});}catch(e){t1=Date.now();send({type:'error',msg:method.name+': '+e+' (hook_duration='+(t1-t0)+'ms)'});}}});return true;}
 
 function attachProbe(method,prefix){if(!ENABLE_PROBES)return false;try{const c=mono_compile_method(method.ptr);if(!c||c.isNull())return false;const codeKey=c.toString();if(hookedCode[codeKey])return hookedCode[codeKey]==='probe';hookedCode[codeKey]='probe';Interceptor.attach(c,{onEnter:function(args){const key=prefix+'.'+method.name+'/'+method.paramCount;probeLogCounts[key]=(probeLogCounts[key]||0)+1;if(probeLogCounts[key]<=4)send({type:'probe',msg:prefix+'.'+formatMethod(method)+' fired (#'+probeLogCounts[key]+')',method:key});}});send({type:'debug',msg:'Probe: '+prefix+'.'+formatMethod(method)});return true;}catch(e){return false;}}
 

@@ -746,7 +746,7 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertIn('"EncounterStep"', js_src)
         self.assertIn("listFields['_items']", js_src)
         self.assertIn("itemsField=findNamedField(fields,['_items','items'])", js_src)
-        self.assertIn("r.card_template_events = templateEvents;", js_src)
+        self.assertIn("deferred_template_events", js_src)
 
     def test_16_overlay_backend_python_resolution_and_no_window(self) -> None:
         import subprocess
@@ -920,7 +920,10 @@ class TestMonoAndOverlay(unittest.TestCase):
         js_src = js_path.read_text(encoding="utf-8")
         self.assertIn("mono_field_static_get_value", js_src)
         self.assertIn("GameSimEventPlayerSkillEquipped", js_src)
-        self.assertIn("readLivePlayerSkills", js_src)
+        # HOME-188: skills en events worden niet meer op de game-thread gelezen
+        self.assertNotIn("readLivePlayerSkills", js_src)
+        self.assertNotIn("r.card_template_events", js_src)
+        self.assertNotIn("Process.findRangeByAddress(", js_src)
         self.assertIn("readLivePlayerInventory", js_src)
         self.assertIn("live_player_inventory", js_src)
         self.assertIn("scheduleLiveInventorySync", js_src)
@@ -1690,12 +1693,45 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertIn("_getCombatDictLayout", js_src)
         self.assertIn("_fastReadCombatObjectList", js_src)
         self.assertIn("combat-sim-deferred", js_src)
-        self.assertIn("isCombatState", js_src)
         # HandleMessage context update must be scheduled asynchronously so it doesn't stall the Unity thread
         handle_idx = js_src.index("method&&method.name==='HandleMessage'")
         ctx_idx = js_src.index("type:'combat_context_update'", handle_idx)
         between = js_src[handle_idx:ctx_idx]
         self.assertIn("setTimeout(function()", between)
+
+    def test_36b_deferred_template_events_match_inline_result(self) -> None:
+        # HOME-188: GameSim-events komen altijd uitgesteld binnen; het resultaat moet gelijk blijven
+        from backend.mono_capture_worker import SnapshotMerger
+
+        def snap() -> dict:
+            return {
+                "id": 1,
+                "hook_source": "arg1:NetMessageGameSim -> dynamic-data(fast-gamesim)",
+                "run": {"day": 2},
+                "state": {"state": "Choice", "selection_set": ["itm_new"]},
+                "player": {"hero": "Dooley"},
+                "offered": [],
+                "player_board": [],
+                "player_stash": [],
+                "player_skills": [],
+                "opponent_board": [],
+            }
+
+        tid = "11111111-2222-3333-4444-555555555555"
+        sid = "66666666-7777-8888-9999-aaaaaaaaaaaa"
+        events = [
+            {"event_type": "card_dealt", "instance_id": "itm_new", "template_id": tid, "card_type": "Item"},
+            {"event_type": "skill_equipped", "instance_id": "skl_new", "template_id": sid, "owner": "Player"},
+        ]
+        inline = SnapshotMerger().merge_snapshot({**snap(), "card_template_events": events})
+
+        merger = SnapshotMerger()
+        merger.merge_snapshot(snap())
+        deferred = merger.handle_deferred_template_events({"snapshot_id": 1, "card_template_events": events})
+
+        for key in ("offered", "player_skills", "player_board", "player_stash"):
+            self.assertEqual(deferred[key], inline[key], key)
+        self.assertEqual([c["instance_id"] for c in deferred["offered"]], ["itm_new"])
 
     def test_37_web_combat_log_has_hover_preview_popover(self) -> None:
         root = Path(__file__).resolve().parent.parent / "static"
@@ -1796,7 +1832,7 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertIn("consecutiveInvalidFrames", agent_js)
 
         extract_start = agent_js.index("function extractObjectPtrsFromCollection")
-        extract_end = agent_js.index("function readLivePlayerSkills", extract_start)
+        extract_end = agent_js.index("function readDynamicMaybeNullableI32Field", extract_start)
         self.assertNotIn("skillsPtr", agent_js[extract_start:extract_end])
 
         # RunState.combat_summary versioning & caching
