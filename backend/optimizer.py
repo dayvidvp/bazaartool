@@ -40,6 +40,11 @@ NEXT_TIER_MAP = {
 
 TIER_ORDER = ("Bronze", "Silver", "Gold", "Diamond", "Legendary")
 
+# Hysteresis thresholds for optimize_placement: keep the previous proposal
+# unless a new board beats it by more than max(min_delta, rel_delta * prev_score).
+HYSTERESIS_MIN_DELTA: float = 2.0
+HYSTERESIS_REL_DELTA: float = 0.03
+
 _UPGRADE_TAG_KEYWORDS: tuple[tuple[str, str], ...] = (
     ("weapon", "Weapon"),
     ("burn", "Burn"),
@@ -1030,6 +1035,55 @@ def _select_board_subset(
     return chosen, combat_stashed + non_combat_stash, non_combat_stash
 
 
+def optimization_state_key(
+    owned_items: list[OwnedItem],
+    max_slots: int = MAX_BOARD_SLOTS,
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+) -> tuple[Any, ...]:
+    """Canonical key for hysteresis reset; ignores section, socket and input order."""
+    items_key = tuple(
+        sorted(
+            (o.instance_id, o.template_id, o.tier, o.enchantment)
+            for o in owned_items
+        )
+    )
+    skills_key = tuple(sorted(sk.id for sk in (skills or [])))
+    effects_key = tuple(
+        sorted((int(s), str(eff)) for s, eff in (slot_effects or {}).items() if eff)
+    )
+    return (items_key, skills_key, int(max_slots), effects_key)
+
+
+def _resolve_previous_proposal(
+    previous_proposal: list[tuple[str, int]],
+    pairs: list[tuple[OwnedItem, CardItem]],
+    max_slots: int,
+) -> tuple[list[tuple[OwnedItem, CardItem]], list[int]] | None:
+    if not previous_proposal:
+        return None
+    by_iid = {o.instance_id: (o, c) for o, c in pairs}
+    resolved: list[tuple[int, OwnedItem, CardItem]] = []
+    seen_ids: set[str] = set()
+    used_sockets: set[int] = set()
+    for iid, raw_start in previous_proposal:
+        if iid in seen_ids or iid not in by_iid:
+            return None
+        o, c = by_iid[iid]
+        s0 = int(raw_start)
+        width = max(1, c.slots)
+        if s0 < 0 or s0 + width > max_slots:
+            return None
+        span = range(s0, s0 + width)
+        if any(s in used_sockets for s in span):
+            return None
+        used_sockets.update(span)
+        seen_ids.add(iid)
+        resolved.append((s0, o, c))
+    resolved.sort(key=lambda item: item[0])
+    return [(o, c) for _, o, c in resolved], [s0 for s0, _, _ in resolved]
+
+
 def optimize_placement(
     owned_items: list[OwnedItem],
     gamedata: GameData,
@@ -1037,6 +1091,7 @@ def optimize_placement(
     max_slots: int = MAX_BOARD_SLOTS,
     skills: list[SkillCard] | None = None,
     slot_effects: dict[int, str] | None = None,
+    previous_proposal: list[tuple[str, int]] | None = None,
 ) -> dict[str, Any]:
     pairs: list[tuple[OwnedItem, CardItem]] = []
     for o in owned_items:
@@ -1122,6 +1177,27 @@ def optimize_placement(
         skills=skills,
         slot_effects=slot_effects,
     )
+
+    if previous_proposal:
+        resolved_prev = _resolve_previous_proposal(previous_proposal, pairs, max_slots)
+        if resolved_prev is not None:
+            prev_order, prev_starts = resolved_prev
+            prev_scores = score_board_order(
+                prev_order,
+                meta_counts,
+                skills=skills,
+                slot_effects=slot_effects,
+                slot_starts=prev_starts,
+            )
+            prev_total = prev_scores[0]
+            margin = max(HYSTERESIS_MIN_DELTA, prev_total * HYSTERESIS_REL_DELTA)
+            if total <= prev_total + margin:
+                best_order = prev_order
+                best_starts = prev_starts
+                total, pos_s, syn_s, _pwr_s = prev_scores
+                prev_ids = {o.instance_id for o, _ in prev_order}
+                stashed = [(o, c) for o, c in pairs if o.instance_id not in prev_ids]
+                non_combat_stash = [(o, c) for o, c in stashed if not c.is_combat_item]
 
     board_out: list[dict[str, Any]] = []
     used_slots = 0

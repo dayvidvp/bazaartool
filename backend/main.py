@@ -41,6 +41,7 @@ from .ocr_scanner import HoverScanController, OcrScanner, OcrWorker, list_monito
 from .optimizer import (
     build_upgrade_advice,
     match_meta_builds,
+    optimization_state_key,
     optimize_placement,
     recommend_encounters,
     recommend_offers,
@@ -170,6 +171,7 @@ class AppContext:
         self._broadcasts_since_sample: int = 0
         self.last_payload_ms: float = 0.0
         self.last_payload_bytes: int = 0
+        self._last_optimization: tuple[tuple[Any, ...], list[tuple[str, int]]] | None = None
 
     def _player_combatant(self) -> CombatantSpec | None:
         """Player side for the win-chance sim; only built when a monster fight is offered."""
@@ -188,6 +190,16 @@ class AppContext:
         owned = self.state.all_owned_items()
         max_slots = self.state.effective_max_slots()
         active_skills = self.state.active_skill_cards()
+        opt_key = optimization_state_key(
+            owned,
+            max_slots=max_slots,
+            skills=active_skills,
+            slot_effects=self.state.slot_effects,
+        )
+        last_opt = self._last_optimization
+        prev_proposal = (
+            last_opt[1] if (last_opt is not None and last_opt[0] == opt_key) else None
+        )
         optimization = optimize_placement(
             owned,
             self.gamedata,
@@ -195,6 +207,15 @@ class AppContext:
             max_slots=max_slots,
             skills=active_skills,
             slot_effects=self.state.slot_effects,
+            previous_proposal=prev_proposal,
+        )
+        self._last_optimization = (
+            opt_key,
+            [
+                (str(it["instance_id"]), int(it["slot_start"]))
+                for it in optimization["recommended_board"]
+                if it.get("instance_id")
+            ],
         )
         matched_builds = match_meta_builds(
             self.state.hero, owned, self.builds_store.builds, limit=8, gamedata=self.gamedata
