@@ -2116,6 +2116,25 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertIn("autosize_height", overlay_js)
         self.assertIn("ResizeObserver", overlay_js)
 
+    def test_45_combat_readers_check_roots_only(self) -> None:
+        js_src = (Path(__file__).resolve().parent.parent / "backend" / "capture_mono_agent.js").read_text(encoding="utf-8")
+
+        # HOME-190: the combat parse walks a pinned graph, so no per-element
+        # pointer validation (~50 VirtualQuery calls per frame).
+        def body(name: str) -> str:
+            part = js_src[js_src.index(f"function {name}("):]
+            return part[:part.index("\n}\n")]
+
+        for name in ("readCombatEnumIntDict", "readCombatCardStatsDict",
+                     "readCombatPlayerAttrUpdates", "_fastReadCombatObjectList"):
+            self.assertNotIn("isReadableAddress(eb", body(name))
+            self.assertNotIn("isReadableAddress(elemAddr", body(name))
+            self.assertEqual(body(name).count("isReadablePointer(") + body(name).count("isReadableAddress("), 1, name)
+            self.assertIn("catch (e)", body(name))
+        parse = body("readCombatSimPayload")
+        self.assertEqual(parse.count("isReadablePointer("), 1)
+        self.assertIn("deferPinned([_combatDataPtr]", js_src)
+
 
 if __name__ == "__main__":
     unittest.main()

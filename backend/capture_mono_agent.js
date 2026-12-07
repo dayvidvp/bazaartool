@@ -1999,11 +1999,13 @@ let _combatAttrUpdCurValOff = -1;
 let _combatReadInFlight = false;
 let _combatContextTimer = null;
 
+// HOME-190: the combat readers walk a graph that deferPinned keeps alive, so they
+// check each root only. A bad read throws into the reader's catch. Checks that
+// guard a native Mono call (cold layout path) stay.
 function _getCombatDictLayout(dictPtr) {
     if (!isReadableAddress(dictPtr, Process.pointerSize)) return null;
     try {
         const vtable = dictPtr.readPointer();
-        if (!isReadableAddress(vtable, Process.pointerSize)) return null;
         const klass = vtable.readPointer();
         if (!klass || klass.isNull()) return null;
         const klassKey = klass.toString();
@@ -2059,7 +2061,6 @@ function _fastReadCombatObjectList(listPtr, maxItems) {
     if (!isReadableAddress(listPtr, Process.pointerSize)) return [];
     try {
         const vtable = listPtr.readPointer();
-        if (!isReadableAddress(vtable, Process.pointerSize)) return [];
         const klass = vtable.readPointer();
         if (!klass || klass.isNull()) return [];
         const klassKey = klass.toString();
@@ -2077,20 +2078,17 @@ function _fastReadCombatObjectList(listPtr, maxItems) {
         let count;
         if (!layout.isArray) {
             const itemsAddr = listPtr.add(layout.itemsOff);
-            if (!isReadableAddress(itemsAddr, Process.pointerSize)) return [];
             arrPtr = itemsAddr.readPointer();
-            if (!isReadablePointer(arrPtr)) return [];
+            if (arrPtr.isNull()) return [];
             const lenAddr = arrPtr.add(MONO_ARRAY_LENGTH_OFFSET);
-            if (!isReadableAddress(lenAddr, 4)) return [];
             const arrLen = lenAddr.readS32();
             if (arrLen < 0 || arrLen > 200000) return [];
-            count = layout.sizeOff >= 0 && isReadableAddress(listPtr.add(layout.sizeOff), 4)
+            count = layout.sizeOff >= 0
                 ? listPtr.add(layout.sizeOff).readS32()
                 : arrLen;
             if (count > arrLen) count = arrLen;
         } else {
             const lenAddr = arrPtr.add(MONO_ARRAY_LENGTH_OFFSET);
-            if (!isReadableAddress(lenAddr, 4)) return [];
             const arrLen = lenAddr.readS32();
             if (arrLen < 0 || arrLen > 200000) return [];
             count = arrLen;
@@ -2101,9 +2099,8 @@ function _fastReadCombatObjectList(listPtr, maxItems) {
         const out = [];
         for (let i = 0; i < cap; i++) {
             const elemAddr = base.add(i * Process.pointerSize);
-            if (!isReadableAddress(elemAddr, Process.pointerSize)) break;
             const p = elemAddr.readPointer();
-            if (isReadablePointer(p)) out.push(p);
+            if (!p.isNull()) out.push(p);
         }
         return out;
     } catch (e) {
@@ -2117,14 +2114,11 @@ function readCombatEnumIntDict(dictPtr) {
         const layout = _getCombatDictLayout(dictPtr);
         if (!layout) return {};
         const entriesAddr = dictPtr.add(layout.entriesOff);
-        if (!isReadableAddress(entriesAddr, Process.pointerSize)) return {};
         const entriesArray = entriesAddr.readPointer();
-        if (!isReadablePointer(entriesArray)) return {};
-        if (!isReadableAddress(dictPtr.add(layout.countOff), 4)) return {};
+        if (entriesArray.isNull()) return {};
         const count = dictPtr.add(layout.countOff).readS32();
         if (count <= 0) return {};
         const lenAddr = entriesArray.add(MONO_ARRAY_LENGTH_OFFSET);
-        if (!isReadableAddress(lenAddr, 4)) return {};
         const arrLen = lenAddr.readS32();
         if (arrLen <= 0 || arrLen > 200000) return {};
         const base = entriesArray.add(MONO_ARRAY_HEADER_64);
@@ -2133,7 +2127,6 @@ function readCombatEnumIntDict(dictPtr) {
         const limit = Math.min(arrLen, Math.max(count + 16, count), 500);
         for (let i = 0; i < limit && found < count; i++) {
             const eb = base.add(i * layout.entrySize);
-            if (!isReadableAddress(eb, layout.entrySize)) break;
             if (layout.hashOff >= 0 && eb.add(layout.hashOff).readS32() < 0) continue;
             found++;
             const k = eb.add(layout.keyOff).readS32();
@@ -2152,14 +2145,11 @@ function readCombatCardStatsDict(dictPtr) {
         const layout = _getCombatDictLayout(dictPtr);
         if (!layout) return {};
         const entriesAddr = dictPtr.add(layout.entriesOff);
-        if (!isReadableAddress(entriesAddr, Process.pointerSize)) return {};
         const entriesArray = entriesAddr.readPointer();
-        if (!isReadablePointer(entriesArray)) return {};
-        if (!isReadableAddress(dictPtr.add(layout.countOff), 4)) return {};
+        if (entriesArray.isNull()) return {};
         const count = dictPtr.add(layout.countOff).readS32();
         if (count <= 0) return {};
         const lenAddr = entriesArray.add(MONO_ARRAY_LENGTH_OFFSET);
-        if (!isReadableAddress(lenAddr, 4)) return {};
         const arrLen = lenAddr.readS32();
         if (arrLen <= 0 || arrLen > 200000) return {};
         const base = entriesArray.add(MONO_ARRAY_HEADER_64);
@@ -2168,12 +2158,11 @@ function readCombatCardStatsDict(dictPtr) {
         const limit = Math.min(arrLen, Math.max(count + 16, count), 256);
         for (let i = 0; i < limit && found < count; i++) {
             const eb = base.add(i * layout.entrySize);
-            if (!isReadableAddress(eb, layout.entrySize)) break;
             if (layout.hashOff >= 0 && eb.add(layout.hashOff).readS32() < 0) continue;
             found++;
             const keyPtr = eb.add(layout.keyOff).readPointer();
             const valPtr = eb.add(layout.valueOff).readPointer();
-            if (!isReadablePointer(keyPtr) || !isReadablePointer(valPtr)) continue;
+            if (keyPtr.isNull() || valPtr.isNull()) continue;
             const iid = _directReadMonoString(keyPtr) || readMonoString(keyPtr);
             if (!iid) continue;
             const rawStats = readCombatEnumIntDict(valPtr);
@@ -2196,14 +2185,11 @@ function readCombatPlayerAttrUpdates(dictPtr) {
         const layout = _getCombatDictLayout(dictPtr);
         if (!layout) return null;
         const entriesAddr = dictPtr.add(layout.entriesOff);
-        if (!isReadableAddress(entriesAddr, Process.pointerSize)) return null;
         const entriesArray = entriesAddr.readPointer();
-        if (!isReadablePointer(entriesArray)) return null;
-        if (!isReadableAddress(dictPtr.add(layout.countOff), 4)) return null;
+        if (entriesArray.isNull()) return null;
         const count = dictPtr.add(layout.countOff).readS32();
         if (count <= 0 || count > 128) return null;
         const lenAddr = entriesArray.add(MONO_ARRAY_LENGTH_OFFSET);
-        if (!isReadableAddress(lenAddr, 4)) return null;
         const arrLen = lenAddr.readS32();
         if (arrLen <= 0 || arrLen > 200000) return null;
         const base = entriesArray.add(MONO_ARRAY_HEADER_64);
@@ -2212,18 +2198,16 @@ function readCombatPlayerAttrUpdates(dictPtr) {
         const limit = Math.min(arrLen, Math.max(count + 16, count), 128);
         for (let i = 0; i < limit && found < count; i++) {
             const eb = base.add(i * layout.entrySize);
-            if (!isReadableAddress(eb, layout.entrySize)) break;
             if (layout.hashOff >= 0 && eb.add(layout.hashOff).readS32() < 0) continue;
             found++;
             const attrInt = eb.add(layout.keyOff).readS32();
             const updPtr = eb.add(layout.valueOff).readPointer();
-            if (!isReadablePointer(updPtr)) continue;
+            if (updPtr.isNull()) continue;
             if (_combatAttrUpdCurValOff < 0) {
                 const updFields = _getBatchOffsets(updPtr);
                 if (!updFields || !updFields['CurrentValue']) continue;
                 _combatAttrUpdCurValOff = updFields['CurrentValue'].offset;
             }
-            if (!isReadableAddress(updPtr.add(_combatAttrUpdCurValOff), 4)) continue;
             const curVal = updPtr.add(_combatAttrUpdCurValOff).readS32();
             const attrName = E_PLAYER_ATTRIBUTE[attrInt] || ('attr_' + attrInt);
             result[attrName] = curVal;
@@ -2387,11 +2371,10 @@ function readCombatSimPayload(combatSimPtr, messageId) {
 
         function applyHealthAdjustments(updPtr, updFields, targetSide, attackerSide, frameIdx) {
             const adjListPtr = _fastReadObjPtr(updPtr, updFields, 'HealthAdjustments');
-            if (!isReadablePointer(adjListPtr)) return;
+            if (!adjListPtr) return;
             const adjs = _fastReadCombatObjectList(adjListPtr, 64);
             for (let j = 0; j < adjs.length; j++) {
                 const adjPtr = adjs[j];
-                if (!isReadablePointer(adjPtr)) continue;
                 if (!cachedAdjFields) cachedAdjFields = _getBatchOffsets(adjPtr);
                 if (!cachedAdjFields) continue;
                 const dmgInt = _fastReadI32(adjPtr, cachedAdjFields, 'DamageType');
@@ -2424,7 +2407,7 @@ function readCombatSimPayload(combatSimPtr, messageId) {
         let consecutiveInvalidFrames = 0;
         for (let fi = 0; fi < totalFrames; fi++) {
             const framePtr = framePtrs[fi];
-            if (!isReadablePointer(framePtr)) {
+            if (!framePtr) {
                 consecutiveInvalidFrames++;
                 if (consecutiveInvalidFrames >= 8) break;
                 continue;
@@ -2438,12 +2421,12 @@ function readCombatSimPayload(combatSimPtr, messageId) {
             consecutiveInvalidFrames = 0;
 
             const pUpdPtr = _fastReadObjPtr(framePtr, cachedFrameFields, 'PlayerUpdates');
-            if (isReadablePointer(pUpdPtr)) {
+            if (pUpdPtr) {
                 if (!cachedUpdFields) cachedUpdFields = _getBatchOffsets(pUpdPtr);
                 if (cachedUpdFields) {
                     applyHealthAdjustments(pUpdPtr, cachedUpdFields, playerTotals, opponentTotals, fi);
                     const pAttrsPtr = _fastReadObjPtr(pUpdPtr, cachedUpdFields, 'Attributes');
-                    if (isReadablePointer(pAttrsPtr)) {
+                    if (pAttrsPtr) {
                         const pa = readCombatPlayerAttrUpdates(pAttrsPtr);
                         if (pa) {
                             if (pa.Health !== undefined) pHp = pa.Health;
@@ -2457,12 +2440,12 @@ function readCombatSimPayload(combatSimPtr, messageId) {
             }
 
             const oUpdPtr = _fastReadObjPtr(framePtr, cachedFrameFields, 'OpponentUpdates');
-            if (isReadablePointer(oUpdPtr)) {
+            if (oUpdPtr) {
                 if (!cachedUpdFields) cachedUpdFields = _getBatchOffsets(oUpdPtr);
                 if (cachedUpdFields) {
                     applyHealthAdjustments(oUpdPtr, cachedUpdFields, opponentTotals, playerTotals, fi);
                     const oAttrsPtr = _fastReadObjPtr(oUpdPtr, cachedUpdFields, 'Attributes');
-                    if (isReadablePointer(oAttrsPtr)) {
+                    if (oAttrsPtr) {
                         const oa = readCombatPlayerAttrUpdates(oAttrsPtr);
                         if (oa) {
                             if (oa.Health !== undefined) oHp = oa.Health;
