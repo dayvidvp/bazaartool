@@ -437,23 +437,103 @@ function logNullField(key, detail) {
     }
 }
 
+// HOME-190: compare the sentinels numerically. The old toString()/toLowerCase()
+// path allocated two strings per validation, in the hottest helper of the parse.
+const _BAD_POINTER_VALUES = [
+    ptr('0xffffffffffffffff'),
+    ptr('0xcccccccccccccccc'),
+    ptr('0xcdcdcdcdcdcdcdcd'),
+    ptr('0xdddddddddddddddd'),
+    ptr('0xfeeefeeefeeefeee'),
+];
 function isKnownBadPointer(ptrValue) {
     try {
         if (!ptrValue || ptrValue.isNull()) return true;
-        const s = ptrValue.toString().toLowerCase();
-        return s === '0xffffffffffffffff' ||
-               s === '0xcccccccccccccccc' ||
-               s === '0xcdcdcdcdcdcdcdcd' ||
-               s === '0xdddddddddddddddd' ||
-               s === '0xfeeefeeefeeefeee';
+        for (let i = 0; i < _BAD_POINTER_VALUES.length; i++) {
+            if (ptrValue.equals(_BAD_POINTER_VALUES[i])) return true;
+        }
+        return false;
     } catch (e) {
         return true;
     }
 }
 
-// QW2: Persist range cache across hook calls â€” managed heap pages are stable during a running game.
-// Cache is no longer cleared per invocation; instead, a simple size cap evicts the oldest half
-// when entries exceed 256. The existing try/catch in isReadableAddress handles unmapped-page edge cases.
+// HOME-190: cheap pointer validation. Process.findRangeByAddress walks every
+// memory region of the game (~0.3 us per region, ~1 ms at 3.400 regions and
+// growing during a session), which is what made the CombatSim parse cost 7-44 ms
+// per frame. kernel32!VirtualQuery answers the same question in ~1 us, constant.
+const _MEM_COMMIT = 0x1000;
+const _PAGE_GUARD = 0x100;
+const _PAGE_NOACCESS = 0x01;
+// Base protections that allow reading (mask 0xFF): PAGE_READONLY, PAGE_READWRITE,
+// PAGE_WRITECOPY, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY.
+const _READABLE_BASE_PROTECT = {0x02: true, 0x04: true, 0x08: true, 0x20: true, 0x40: true, 0x80: true};
+// MEMORY_BASIC_INFORMATION: BaseAddress, AllocationBase, AllocationProtect,
+// PartitionId (x64 only), RegionSize, State, Protect, Type.
+const _MB_BASE_OFF = 0;
+const _MB_REGION_SIZE_OFF = Process.pointerSize === 8 ? 24 : 12;
+const _MB_STATE_OFF = Process.pointerSize === 8 ? 32 : 16;
+const _MB_PROTECT_OFF = Process.pointerSize === 8 ? 36 : 20;
+const _MB_SIZE = Process.pointerSize === 8 ? 48 : 28;
+const _PAGE_MASK = Process.pointerSize === 8 ? ptr('0xFFFFFFFFFFFFF000') : ptr('0xFFFFF000');
+let _virtualQuery = null;
+let _virtualQueryBuf = null;
+try {
+    let _vqAddr = null;
+    const _k32 = Process.findModuleByName('kernel32.dll') || Process.findModuleByName('KERNEL32.DLL');
+    if (_k32) {
+        try { _vqAddr = _k32.findExportByName('VirtualQuery'); } catch (e) {}
+    }
+    if (!_vqAddr && Module.findGlobalExportByName) {
+        _vqAddr = Module.findGlobalExportByName('VirtualQuery');
+    }
+    if (_vqAddr) {
+        _virtualQuery = new NativeFunction(_vqAddr, 'size_t', ['pointer', 'pointer', 'size_t']);
+        _virtualQueryBuf = Memory.alloc(_MB_SIZE);
+    }
+} catch (e) {
+    _virtualQuery = null;
+}
+if (!_virtualQuery) {
+    send({type:'info',msg:'VirtualQuery unavailable; pointer validation falls back to Process.findRangeByAddress'});
+}
+
+// Query the region containing addr. Returns {base, end, readable} or null.
+function _queryMemoryRegion(addr) {
+    if (_virtualQuery) {
+        try {
+            if (_virtualQuery(addr, _virtualQueryBuf, _MB_SIZE)) {
+                const base = _virtualQueryBuf.add(_MB_BASE_OFF).readPointer();
+                const regionSize = Process.pointerSize === 8
+                    ? _virtualQueryBuf.add(_MB_REGION_SIZE_OFF).readU64().toNumber()
+                    : _virtualQueryBuf.add(_MB_REGION_SIZE_OFF).readU32();
+                const state = _virtualQueryBuf.add(_MB_STATE_OFF).readU32();
+                const protect = _virtualQueryBuf.add(_MB_PROTECT_OFF).readU32();
+                const readable = state === _MEM_COMMIT &&
+                    _READABLE_BASE_PROTECT[protect & 0xFF] === true &&
+                    (protect & (_PAGE_GUARD | _PAGE_NOACCESS)) === 0;
+                return {base: base, end: base.add(regionSize), readable: readable};
+            }
+        } catch (e) {}
+    }
+    try {
+        const range = Process.findRangeByAddress(addr);
+        if (!range) return null;
+        return {
+            base: range.base,
+            end: range.base.add(Number(range.size.toString())),
+            readable: String(range.protection || '').indexOf('r') !== -1,
+        };
+    } catch (e) {
+        return null;
+    }
+}
+
+// QW2: Persist the cache across hook calls - managed heap regions are stable during a running game.
+// HOME-190: entries hold whole regions, so any address inside [base, end) answers from the
+// same record. The page key is only an O(1) index into those records; a new page inside an
+// already-known region costs one VirtualQuery (~1 us). A size cap evicts the oldest half when
+// entries exceed 256; stale entries are covered by the TTL and by the try/catch on the reads.
 const _rangeCache = {};
 const _rangeCacheKeys = []; // insertion-order key list for LRU-style eviction
 const _RANGE_CACHE_MAX = 256;
@@ -461,38 +541,43 @@ const _RANGE_CACHE_TTL_MS = 1000;
 let _rangeCacheHits = 0;
 let _rangeCacheMisses = 0;
 function resetRangeCache() {
-    // QW2: no-op â€” cache is now persistent across hook calls. Kept to avoid ReferenceErrors.
+    // QW2: no-op - cache is persistent across hook calls. Kept to avoid ReferenceErrors.
 }
 
 function isReadableAddress(ptrValue, size) {
     try {
         if (isKnownBadPointer(ptrValue)) return false;
-        // Cache lookup on page-aligned address (4KB pages)
-        const pageKey = ptrValue.and(ptr('0xFFFFFFFFFFFFF000')).toString();
-        let range;
+        const bytes = size || 1;
         const _now = Date.now();
+        const pageKey = ptrValue.and(_PAGE_MASK).toString();
+        let region;
         const _cached = _rangeCache[pageKey];
-        // Entries expire quickly: the GC/allocator does release and remap heap
-        // pages, so a stale "readable" answer could let a bad pointer through.
-        if (_cached !== undefined && (_now - _cached.t) < _RANGE_CACHE_TTL_MS) {
-            range = _cached.range;
+        // Entries expire: the GC/allocator does release and remap heap regions, so a
+        // stale "readable" answer could let a bad pointer through. Such a read throws
+        // and is caught by the caller instead of crashing the game.
+        if (_cached !== undefined &&
+            (_now - _cached.t) < _RANGE_CACHE_TTL_MS &&
+            ptrValue.compare(_cached.base) >= 0 &&
+            ptrValue.compare(_cached.end) < 0) {
+            region = _cached;
             _rangeCacheHits++;
         } else {
-            range = Process.findRangeByAddress(ptrValue);
-            // QW2: cap cache at _RANGE_CACHE_MAX â€” evict oldest half when full
+            // QW2: cap cache at _RANGE_CACHE_MAX - evict oldest half when full
             if (_rangeCacheKeys.length >= _RANGE_CACHE_MAX) {
                 const evict = _rangeCacheKeys.splice(0, _RANGE_CACHE_MAX >> 1);
                 for (const k of evict) delete _rangeCache[k];
             }
+            const queried = _queryMemoryRegion(ptrValue);
+            region = queried
+                ? {base: queried.base, end: queried.end, readable: queried.readable, t: _now}
+                : {base: ptr(0), end: ptr(0), readable: false, t: _now};
             if (!(pageKey in _rangeCache)) _rangeCacheKeys.push(pageKey);
-            _rangeCache[pageKey] = {range: range, t: _now};
+            _rangeCache[pageKey] = region;
             _rangeCacheMisses++;
         }
-        if (!range || String(range.protection || '').indexOf('r') === -1) return false;
-        const bytes = size || 1;
+        if (!region.readable) return false;
         if (bytes <= 1) return true;
-        const maxStart = range.base.add(Math.max(0, range.size - bytes));
-        return ptrValue.compare(maxStart) <= 0;
+        return ptrValue.compare(region.end.sub(bytes)) <= 0;
     } catch (e) {
         return false;
     }
@@ -2062,10 +2147,12 @@ let _combatReadInFlight = false;
 let _combatContextTimer = null;
 
 function _getCombatDictLayout(dictPtr) {
-    if (!isReadableAddress(dictPtr, Process.pointerSize)) return null;
+    // HOME-190: one guard on the root. Everything below is walked inside a graph
+    // that the caller keeps pinned with a GC handle, so individual reads are no
+    // longer validated; a bad read throws into the catch below.
+    if (!isReadablePointer(dictPtr)) return null;
     try {
         const vtable = dictPtr.readPointer();
-        if (!isReadableAddress(vtable, Process.pointerSize)) return null;
         const klass = vtable.readPointer();
         if (!klass || klass.isNull()) return null;
         const klassKey = klass.toString();
@@ -2088,9 +2175,8 @@ function _getCombatDictLayout(dictPtr) {
             _combatDictLayoutCache.set(klassKey, layout);
         }
         const entriesAddr = dictPtr.add(layout.entriesOff);
-        if (!isReadableAddress(entriesAddr, Process.pointerSize)) return null;
         const entriesArray = entriesAddr.readPointer();
-        if (!isReadablePointer(entriesArray)) return null;
+        if (!entriesArray || entriesArray.isNull()) return null;
         if (!mono_class_get_element_class || !mono_class_value_size) return null;
         const arrayKlass = mono_object_get_class(entriesArray);
         if (!arrayKlass || arrayKlass.isNull()) return null;
@@ -2118,10 +2204,11 @@ function _getCombatDictLayout(dictPtr) {
 }
 
 function _fastReadCombatObjectList(listPtr, maxItems) {
-    if (!isReadableAddress(listPtr, Process.pointerSize)) return [];
+    // HOME-190: root guard only. Callers pin the graph root, so elements are read
+    // without per-element validation; a bad read throws into the catch below.
+    if (!isReadablePointer(listPtr)) return [];
     try {
         const vtable = listPtr.readPointer();
-        if (!isReadableAddress(vtable, Process.pointerSize)) return [];
         const klass = vtable.readPointer();
         if (!klass || klass.isNull()) return [];
         const klassKey = klass.toString();
@@ -2139,20 +2226,23 @@ function _fastReadCombatObjectList(listPtr, maxItems) {
         let count;
         if (!layout.isArray) {
             const itemsAddr = listPtr.add(layout.itemsOff);
-            if (!isReadableAddress(itemsAddr, Process.pointerSize)) return [];
             arrPtr = itemsAddr.readPointer();
-            if (!isReadablePointer(arrPtr)) return [];
+            if (!arrPtr || arrPtr.isNull()) return [];
             const lenAddr = arrPtr.add(MONO_ARRAY_LENGTH_OFFSET);
-            if (!isReadableAddress(lenAddr, 4)) return [];
             const arrLen = lenAddr.readS32();
             if (arrLen < 0 || arrLen > 200000) return [];
-            count = layout.sizeOff >= 0 && isReadableAddress(listPtr.add(layout.sizeOff), 4)
-                ? listPtr.add(layout.sizeOff).readS32()
-                : arrLen;
+            if (layout.sizeOff >= 0) {
+                try {
+                    count = listPtr.add(layout.sizeOff).readS32();
+                } catch (e) {
+                    count = arrLen;
+                }
+            } else {
+                count = arrLen;
+            }
             if (count > arrLen) count = arrLen;
         } else {
             const lenAddr = arrPtr.add(MONO_ARRAY_LENGTH_OFFSET);
-            if (!isReadableAddress(lenAddr, 4)) return [];
             const arrLen = lenAddr.readS32();
             if (arrLen < 0 || arrLen > 200000) return [];
             count = arrLen;
@@ -2163,9 +2253,13 @@ function _fastReadCombatObjectList(listPtr, maxItems) {
         const out = [];
         for (let i = 0; i < cap; i++) {
             const elemAddr = base.add(i * Process.pointerSize);
-            if (!isReadableAddress(elemAddr, Process.pointerSize)) break;
-            const p = elemAddr.readPointer();
-            if (isReadablePointer(p)) out.push(p);
+            let p;
+            try {
+                p = elemAddr.readPointer();
+            } catch (e) {
+                break;
+            }
+            if (p && !p.isNull()) out.push(p);
         }
         return out;
     } catch (e) {
@@ -2174,19 +2268,18 @@ function _fastReadCombatObjectList(listPtr, maxItems) {
 }
 
 function readCombatEnumIntDict(dictPtr) {
+    // Also used by readCombatSideMetadata on live (unpinned) objects, so the root
+    // keeps its guard; entries are read without validation (HOME-190).
     if (!isReadablePointer(dictPtr)) return {};
     try {
         const layout = _getCombatDictLayout(dictPtr);
         if (!layout) return {};
         const entriesAddr = dictPtr.add(layout.entriesOff);
-        if (!isReadableAddress(entriesAddr, Process.pointerSize)) return {};
         const entriesArray = entriesAddr.readPointer();
-        if (!isReadablePointer(entriesArray)) return {};
-        if (!isReadableAddress(dictPtr.add(layout.countOff), 4)) return {};
+        if (!entriesArray || entriesArray.isNull()) return {};
         const count = dictPtr.add(layout.countOff).readS32();
         if (count <= 0) return {};
         const lenAddr = entriesArray.add(MONO_ARRAY_LENGTH_OFFSET);
-        if (!isReadableAddress(lenAddr, 4)) return {};
         const arrLen = lenAddr.readS32();
         if (arrLen <= 0 || arrLen > 200000) return {};
         const base = entriesArray.add(MONO_ARRAY_HEADER_64);
@@ -2195,12 +2288,19 @@ function readCombatEnumIntDict(dictPtr) {
         const limit = Math.min(arrLen, Math.max(count + 16, count), 500);
         for (let i = 0; i < limit && found < count; i++) {
             const eb = base.add(i * layout.entrySize);
-            if (!isReadableAddress(eb, layout.entrySize)) break;
-            if (layout.hashOff >= 0 && eb.add(layout.hashOff).readS32() < 0) continue;
+            try {
+                if (layout.hashOff >= 0 && eb.add(layout.hashOff).readS32() < 0) continue;
+            } catch (e) {
+                break;
+            }
             found++;
-            const k = eb.add(layout.keyOff).readS32();
-            const v = eb.add(layout.valueOff).readS32();
-            result[k] = v;
+            try {
+                const k = eb.add(layout.keyOff).readS32();
+                const v = eb.add(layout.valueOff).readS32();
+                result[k] = v;
+            } catch (e) {
+                break;
+            }
         }
         return result;
     } catch (e) {
@@ -2214,14 +2314,11 @@ function readCombatCardStatsDict(dictPtr) {
         const layout = _getCombatDictLayout(dictPtr);
         if (!layout) return {};
         const entriesAddr = dictPtr.add(layout.entriesOff);
-        if (!isReadableAddress(entriesAddr, Process.pointerSize)) return {};
         const entriesArray = entriesAddr.readPointer();
-        if (!isReadablePointer(entriesArray)) return {};
-        if (!isReadableAddress(dictPtr.add(layout.countOff), 4)) return {};
+        if (!entriesArray || entriesArray.isNull()) return {};
         const count = dictPtr.add(layout.countOff).readS32();
         if (count <= 0) return {};
         const lenAddr = entriesArray.add(MONO_ARRAY_LENGTH_OFFSET);
-        if (!isReadableAddress(lenAddr, 4)) return {};
         const arrLen = lenAddr.readS32();
         if (arrLen <= 0 || arrLen > 200000) return {};
         const base = entriesArray.add(MONO_ARRAY_HEADER_64);
@@ -2230,13 +2327,23 @@ function readCombatCardStatsDict(dictPtr) {
         const limit = Math.min(arrLen, Math.max(count + 16, count), 256);
         for (let i = 0; i < limit && found < count; i++) {
             const eb = base.add(i * layout.entrySize);
-            if (!isReadableAddress(eb, layout.entrySize)) break;
-            if (layout.hashOff >= 0 && eb.add(layout.hashOff).readS32() < 0) continue;
+            try {
+                if (layout.hashOff >= 0 && eb.add(layout.hashOff).readS32() < 0) continue;
+            } catch (e) {
+                break;
+            }
             found++;
-            const keyPtr = eb.add(layout.keyOff).readPointer();
-            const valPtr = eb.add(layout.valueOff).readPointer();
-            if (!isReadablePointer(keyPtr) || !isReadablePointer(valPtr)) continue;
-            const iid = _directReadMonoString(keyPtr) || readMonoString(keyPtr);
+            let keyPtr;
+            let valPtr;
+            let iid;
+            try {
+                keyPtr = eb.add(layout.keyOff).readPointer();
+                valPtr = eb.add(layout.valueOff).readPointer();
+                if (!keyPtr || !valPtr || keyPtr.isNull() || valPtr.isNull()) continue;
+                iid = _directReadMonoString(keyPtr) || readMonoString(keyPtr);
+            } catch (e) {
+                continue;
+            }
             if (!iid) continue;
             const rawStats = readCombatEnumIntDict(valPtr);
             const mapped = {};
@@ -2258,14 +2365,11 @@ function readCombatPlayerAttrUpdates(dictPtr) {
         const layout = _getCombatDictLayout(dictPtr);
         if (!layout) return null;
         const entriesAddr = dictPtr.add(layout.entriesOff);
-        if (!isReadableAddress(entriesAddr, Process.pointerSize)) return null;
         const entriesArray = entriesAddr.readPointer();
-        if (!isReadablePointer(entriesArray)) return null;
-        if (!isReadableAddress(dictPtr.add(layout.countOff), 4)) return null;
+        if (!entriesArray || entriesArray.isNull()) return null;
         const count = dictPtr.add(layout.countOff).readS32();
         if (count <= 0 || count > 128) return null;
         const lenAddr = entriesArray.add(MONO_ARRAY_LENGTH_OFFSET);
-        if (!isReadableAddress(lenAddr, 4)) return null;
         const arrLen = lenAddr.readS32();
         if (arrLen <= 0 || arrLen > 200000) return null;
         const base = entriesArray.add(MONO_ARRAY_HEADER_64);
@@ -2274,19 +2378,27 @@ function readCombatPlayerAttrUpdates(dictPtr) {
         const limit = Math.min(arrLen, Math.max(count + 16, count), 128);
         for (let i = 0; i < limit && found < count; i++) {
             const eb = base.add(i * layout.entrySize);
-            if (!isReadableAddress(eb, layout.entrySize)) break;
-            if (layout.hashOff >= 0 && eb.add(layout.hashOff).readS32() < 0) continue;
-            found++;
-            const attrInt = eb.add(layout.keyOff).readS32();
-            const updPtr = eb.add(layout.valueOff).readPointer();
-            if (!isReadablePointer(updPtr)) continue;
-            if (_combatAttrUpdCurValOff < 0) {
-                const updFields = _getBatchOffsets(updPtr);
-                if (!updFields || !updFields['CurrentValue']) continue;
-                _combatAttrUpdCurValOff = updFields['CurrentValue'].offset;
+            try {
+                if (layout.hashOff >= 0 && eb.add(layout.hashOff).readS32() < 0) continue;
+            } catch (e) {
+                break;
             }
-            if (!isReadableAddress(updPtr.add(_combatAttrUpdCurValOff), 4)) continue;
-            const curVal = updPtr.add(_combatAttrUpdCurValOff).readS32();
+            found++;
+            let attrInt;
+            let curVal;
+            try {
+                const updPtr = eb.add(layout.valueOff).readPointer();
+                attrInt = eb.add(layout.keyOff).readS32();
+                if (!updPtr || updPtr.isNull()) continue;
+                if (_combatAttrUpdCurValOff < 0) {
+                    const updFields = _getBatchOffsets(updPtr);
+                    if (!updFields || !updFields['CurrentValue']) continue;
+                    _combatAttrUpdCurValOff = updFields['CurrentValue'].offset;
+                }
+                curVal = updPtr.add(_combatAttrUpdCurValOff).readS32();
+            } catch (e) {
+                continue;
+            }
             const attrName = E_PLAYER_ATTRIBUTE[attrInt] || ('attr_' + attrInt);
             result[attrName] = curVal;
         }
@@ -2449,11 +2561,11 @@ function readCombatSimPayload(combatSimPtr, messageId) {
 
         function applyHealthAdjustments(updPtr, updFields, targetSide, attackerSide, frameIdx) {
             const adjListPtr = _fastReadObjPtr(updPtr, updFields, 'HealthAdjustments');
-            if (!isReadablePointer(adjListPtr)) return;
+            if (!adjListPtr) return;
             const adjs = _fastReadCombatObjectList(adjListPtr, 64);
             for (let j = 0; j < adjs.length; j++) {
                 const adjPtr = adjs[j];
-                if (!isReadablePointer(adjPtr)) continue;
+                if (!adjPtr) continue;
                 if (!cachedAdjFields) cachedAdjFields = _getBatchOffsets(adjPtr);
                 if (!cachedAdjFields) continue;
                 const dmgInt = _fastReadI32(adjPtr, cachedAdjFields, 'DamageType');
@@ -2486,7 +2598,7 @@ function readCombatSimPayload(combatSimPtr, messageId) {
         let consecutiveInvalidFrames = 0;
         for (let fi = 0; fi < totalFrames; fi++) {
             const framePtr = framePtrs[fi];
-            if (!isReadablePointer(framePtr)) {
+            if (!framePtr || framePtr.isNull()) {
                 consecutiveInvalidFrames++;
                 if (consecutiveInvalidFrames >= 8) break;
                 continue;
@@ -2500,12 +2612,12 @@ function readCombatSimPayload(combatSimPtr, messageId) {
             consecutiveInvalidFrames = 0;
 
             const pUpdPtr = _fastReadObjPtr(framePtr, cachedFrameFields, 'PlayerUpdates');
-            if (isReadablePointer(pUpdPtr)) {
+            if (pUpdPtr) {
                 if (!cachedUpdFields) cachedUpdFields = _getBatchOffsets(pUpdPtr);
                 if (cachedUpdFields) {
                     applyHealthAdjustments(pUpdPtr, cachedUpdFields, playerTotals, opponentTotals, fi);
                     const pAttrsPtr = _fastReadObjPtr(pUpdPtr, cachedUpdFields, 'Attributes');
-                    if (isReadablePointer(pAttrsPtr)) {
+                    if (pAttrsPtr) {
                         const pa = readCombatPlayerAttrUpdates(pAttrsPtr);
                         if (pa) {
                             if (pa.Health !== undefined) pHp = pa.Health;
@@ -2519,12 +2631,12 @@ function readCombatSimPayload(combatSimPtr, messageId) {
             }
 
             const oUpdPtr = _fastReadObjPtr(framePtr, cachedFrameFields, 'OpponentUpdates');
-            if (isReadablePointer(oUpdPtr)) {
+            if (oUpdPtr) {
                 if (!cachedUpdFields) cachedUpdFields = _getBatchOffsets(oUpdPtr);
                 if (cachedUpdFields) {
                     applyHealthAdjustments(oUpdPtr, cachedUpdFields, opponentTotals, playerTotals, fi);
                     const oAttrsPtr = _fastReadObjPtr(oUpdPtr, cachedUpdFields, 'Attributes');
-                    if (isReadablePointer(oAttrsPtr)) {
+                    if (oAttrsPtr) {
                         const oa = readCombatPlayerAttrUpdates(oAttrsPtr);
                         if (oa) {
                             if (oa.Health !== undefined) oHp = oa.Health;

@@ -2080,6 +2080,42 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertIn("autosize_height", overlay_js)
         self.assertIn("ResizeObserver", overlay_js)
 
+    def test_45_capture_mono_agent_uses_virtualquery_for_pointer_validation(self) -> None:
+        js_src = (Path(__file__).resolve().parent.parent / "backend" / "capture_mono_agent.js").read_text(encoding="utf-8")
+
+        # HOME-190: pointer validation asks kernel32!VirtualQuery instead of walking
+        # every memory region of the game with Process.findRangeByAddress.
+        self.assertIn("findExportByName('VirtualQuery')", js_src)
+        self.assertIn("new NativeFunction(_vqAddr, 'size_t', ['pointer', 'pointer', 'size_t'])", js_src)
+        self.assertIn("_MB_REGION_SIZE_OFF", js_src)
+        self.assertIn("_MEM_COMMIT", js_src)
+        self.assertIn("_READABLE_BASE_PROTECT", js_src)
+        self.assertIn("_PAGE_GUARD", js_src)
+        self.assertIn("_queryMemoryRegion", js_src)
+        # Cache entries hold whole regions, not 4 KB pages.
+        self.assertIn("base: queried.base, end: queried.end", js_src)
+        self.assertIn("ptrValue.compare(_cached.base) >= 0", js_src)
+        self.assertIn("ptrValue.compare(_cached.end) < 0", js_src)
+        # The pointer check itself must not walk the region list; only the fallback helper does.
+        is_readable = js_src[js_src.index("function isReadableAddress"):]
+        is_readable = is_readable[:is_readable.index("\nfunction ")]
+        self.assertIn("_queryMemoryRegion", is_readable)
+        self.assertNotIn("Process.findRangeByAddress", is_readable)
+
+        # Combat readers run inside a GC-pinned graph: one root guard, no per-element
+        # validation (bad reads are caught by the surrounding try/catch).
+        start = js_src.index("function _getCombatDictLayout")
+        end = js_src.index("function readCombatSimPayload", start)
+        combat_readers = js_src[start:end]
+        for reader in ("function _fastReadCombatObjectList", "function readCombatEnumIntDict",
+                       "function readCombatCardStatsDict", "function readCombatPlayerAttrUpdates"):
+            self.assertIn(reader, combat_readers)
+        self.assertNotIn("isReadableAddress(", combat_readers)
+
+        # The attach/detach path must stay untouched.
+        self.assertIn("mono_thread_attach", js_src)
+        self.assertIn("dispose: function()", js_src)
+
 
 if __name__ == "__main__":
     unittest.main()
