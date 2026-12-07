@@ -7,7 +7,7 @@ import itertools
 import random
 import re
 from collections import Counter, OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from .combat_sim import CombatantSpec, from_monster, simulate
@@ -211,6 +211,35 @@ def _build_meta_counts(builds: list[dict[str, Any]] | None) -> dict[str, int]:
     return counts
 
 
+# Punten per enchantment; Shiny en Radiant hangen van de kaart af en staan in
+# _enchantment_points. Module-niveau zodat de dict niet per aanroep wordt opgebouwd.
+_ENCHANT_POINTS: dict[str, float] = {
+    "Obsidian": 10.0,
+    "Icy": 10.0,
+    "Turbo": 8.5,
+    "Heavy": 7.5,
+    "Deadly": 7.5,
+    "Fiery": 6.5,
+    "Toxic": 6.5,
+    "Shielded": 6.5,
+    "Restorative": 6.5,
+    "Mossy": 6.5,
+    "Golden": 4.5,
+}
+_ENCHANT_DEFAULT_POINTS = 5.0
+
+
+def _enchantment_points(ench: str, card: CardItem) -> float:
+    """Punten voor één enchantment op deze kaart."""
+    if ench == "Shiny":
+        return 11.0 if card.cooldown_ms > 0 else 3.0
+    if ench == "Radiant":
+        if card.has_scaling or card.slots >= 2 or card.has_self_charge_trigger:
+            return 8.0
+        return 4.0
+    return _ENCHANT_POINTS.get(ench, _ENCHANT_DEFAULT_POINTS)
+
+
 def compute_item_combat_power(
     owned: OwnedItem,
     card: CardItem,
@@ -250,26 +279,7 @@ def compute_item_combat_power(
 
     ench = owned.enchantment or card.active_enchantment
     if ench:
-        ench_pts = {
-            "Shiny": 11.0 if card.cooldown_ms > 0 else 3.0,
-            "Obsidian": 10.0,
-            "Icy": 10.0,
-            "Turbo": 8.5,
-            "Heavy": 7.5,
-            "Deadly": 7.5,
-            "Fiery": 6.5,
-            "Toxic": 6.5,
-            "Shielded": 6.5,
-            "Restorative": 6.5,
-            "Mossy": 6.5,
-            "Golden": 4.5,
-        }.get(
-            ench,
-            (8.0 if (card.has_scaling or card.slots >= 2 or card.has_self_charge_trigger) else 4.0)
-            if ench == "Radiant"
-            else 5.0,
-        )
-        score += ench_pts
+        score += _enchantment_points(ench, card)
     return score
 
 
@@ -322,6 +332,218 @@ def _rule_weight(
         return 9.0 * rule.polarity
 
     return 7.0 * rule.polarity
+
+
+@dataclass
+class _RuleEntry:
+    """Eén combat-positionele regel met een cache van gewicht per doelwit-item."""
+
+    rule: PositionalRule
+    mode: int
+    weights: dict[int, float] = field(default_factory=dict)
+
+
+# Doelwit-modes als int, zodat de score-lus geen strings hoeft te vergelijken.
+_MODE_NEIGHBOR = 0
+_MODE_LEFT_CARD = 1
+_MODE_RIGHT_CARD = 2
+_MODE_ALL_LEFT = 3
+_MODE_ALL_RIGHT = 4
+_MODE_LEFT_MOST = 5
+_MODE_RIGHT_MOST = 6
+_MODE_UNKNOWN = -1
+_MODE_CODES = {
+    "Neighbor": _MODE_NEIGHBOR,
+    "LeftCard": _MODE_LEFT_CARD,
+    "RightCard": _MODE_RIGHT_CARD,
+    "AllLeftCards": _MODE_ALL_LEFT,
+    "AllRightCards": _MODE_ALL_RIGHT,
+    "LeftMostCard": _MODE_LEFT_MOST,
+    "RightMostCard": _MODE_RIGHT_MOST,
+}
+
+
+@dataclass
+class _ItemInfo:
+    """Kaartgebonden gegevens die binnen één optimalisatie niet veranderen.
+
+    ``card`` houdt de kaart vast zolang de cache bestaat, zodat de op ``id()``
+    gebaseerde sleutels niet hergebruikt kunnen worden.
+    """
+
+    card: CardItem
+    tags: tuple[str, ...]
+    produces: frozenset[str]
+    references: frozenset[str]
+    neighbor_charge: bool
+    rules: tuple[_RuleEntry, ...]
+    refs_heated: bool
+    refs_chilled: bool
+
+
+# Bovengrens aan het scoregeheugen per optimalisatie; daarna alleen nog caches.
+_SCORE_MEMO_LIMIT = 30000
+
+
+class _BoardScoring:
+    """Caches voor één ``optimize_placement``-aanroep.
+
+    ``compute_item_combat_power`` is per item constant en ``card_matches_condition``
+    per kaart/conditie-paar, maar ``score_board_order`` wordt tienduizenden keren
+    met dezelfde items aangeroepen. Deze klasse berekent die waarden één keer en
+    laat het scoren daarna alleen nog dict-lookups doen. De waarden komen uit
+    dezelfde functies met dezelfde invoer, dus de scores blijven bit-identiek.
+    """
+
+    __slots__ = (
+        "meta_counts",
+        "_info",
+        "_power",
+        "_matches",
+        "_skill_values",
+        "_fully_primed",
+        "memo",
+    )
+
+    def __init__(
+        self,
+        meta_counts: dict[str, int] | None = None,
+        pairs: list[tuple[OwnedItem, CardItem]] | None = None,
+        skills: list[SkillCard] | None = None,
+    ) -> None:
+        self.meta_counts = meta_counts
+        self._info: dict[int, _ItemInfo] = {}
+        self._power: dict[int, float] = {}
+        self._matches: dict[tuple[int, str | None, int], bool] = {}
+        self._skill_values: dict[tuple[int, int, str, str], float] = {}
+        self._fully_primed = False
+        self.memo: dict[tuple[Any, ...], tuple[float, float, float, float]] = {}
+        if pairs:
+            self.prime(pairs, skills)
+            self._fully_primed = True
+
+    def prime(
+        self,
+        pairs: list[tuple[OwnedItem, CardItem]],
+        skills: list[SkillCard] | None = None,
+    ) -> None:
+        """Vult de power- en match-tabellen één keer voor de hele optimalisatie."""
+        conds: dict[int, dict[str, Any] | None] = {}
+        for _owned, card in pairs:
+            info = self.info(card)
+            for entry in info.rules:
+                conds.setdefault(id(entry.rule.condition), entry.rule.condition)
+        for sk in skills or []:
+            for rule in sk.positional_rules:
+                conds.setdefault(id(rule.condition), rule.condition)
+            for srule in sk.section_rules:
+                conds.setdefault(id(srule.condition), srule.condition)
+
+        for owned, card in pairs:
+            self.power(owned, card)
+            for cond in conds.values():
+                self.matches(card, cond, owned.tier)
+        for _src_owned, src_card in pairs:
+            for entry in self.info(src_card).rules:
+                for tgt_owned, tgt_card in pairs:
+                    self.rule_weight(entry, tgt_owned, tgt_card)
+
+    def ensure(
+        self,
+        order: list[tuple[OwnedItem, CardItem]],
+        skills: list[SkillCard] | None = None,
+        owned_ids: list[int] | None = None,
+    ) -> None:
+        """Zorgt dat alle paren van deze volgorde in de tabellen staan."""
+        if self._fully_primed:
+            power = self._power
+            ids = owned_ids if owned_ids is not None else [id(o) for o, _ in order]
+            for oid in ids:
+                if oid not in power:
+                    self.prime(order, skills)
+                    return
+            return
+        self.prime(order, skills)
+
+    def info(self, card: CardItem) -> _ItemInfo:
+        key = id(card)
+        info = self._info.get(key)
+        if info is None:
+            info = _ItemInfo(
+                card=card,
+                tags=tuple(t for t in card.tags if t != "Loot"),
+                produces=frozenset(card.produces),
+                references=frozenset(card.references),
+                neighbor_charge=_has_neighbor_self_charge(card),
+                rules=tuple(
+                    _RuleEntry(
+                        rule=rule,
+                        mode=_MODE_CODES.get(rule.target_mode, _MODE_UNKNOWN),
+                    )
+                    for rule in card.positional_rules
+                    if rule.is_combat
+                ),
+                refs_heated="Heated" in card.references
+                or "HeatedReference" in card.hidden_tags,
+                refs_chilled="Chilled" in card.references
+                or "ChilledReference" in card.hidden_tags,
+            )
+            self._info[key] = info
+        return info
+
+    def power(self, owned: OwnedItem, card: CardItem) -> float:
+        key = id(owned)
+        val = self._power.get(key)
+        if val is None:
+            val = compute_item_combat_power(owned, card, self.meta_counts)
+            self._power[key] = val
+        return val
+
+    def matches(
+        self, card: CardItem, cond: dict[str, Any] | None, tier: str | None
+    ) -> bool:
+        key = (id(card), tier, 0 if cond is None else id(cond))
+        val = self._matches.get(key)
+        if val is None:
+            val = card_matches_condition(card, cond, tier)
+            self._matches[key] = val
+        return val
+
+    def rule_weight(
+        self, entry: _RuleEntry, owned: OwnedItem, card: CardItem
+    ) -> float:
+        key = id(owned)
+        val = entry.weights.get(key)
+        if val is None:
+            if self.matches(card, entry.rule.condition, owned.tier):
+                val = _rule_weight(entry.rule, owned, card)
+            else:
+                val = 0.0
+            entry.weights[key] = val
+        return val
+
+    def skill_value(
+        self, rule: PositionalRule, owned: OwnedItem, card: CardItem
+    ) -> float:
+        """Positiebijdrage van een skill-regel voor dit doelwit-item."""
+        key = (id(rule), id(card), owned.tier, owned.enchantment)
+        val = self._skill_values.get(key)
+        if val is None:
+            ench_q = (
+                0.35
+                if owned.enchantment in ("Shiny", "Obsidian", "Deadly", "Radiant")
+                else (0.20 if owned.enchantment else 0.0)
+            )
+            q = (
+                1.0
+                + (0.45 if card.has_self_charge_trigger else 0.0)
+                + (0.35 if card.has_scaling else 0.0)
+                + ench_q
+                + min(0.5, 2500.0 / max(1500, card.cooldown_ms or 5000))
+            )
+            val = (14.0 * q) * rule.polarity
+            self._skill_values[key] = val
+        return val
 
 
 def _card_matches_note(card: CardItem, note_key: str) -> bool:
@@ -419,6 +641,7 @@ def _describe_rule_effect(rule: PositionalRule) -> str:
 def _skill_target_index(
     order: list[tuple[OwnedItem, CardItem]],
     rule: PositionalRule,
+    ctx: _BoardScoring | None = None,
 ) -> int | None:
     indices = range(len(order)) if rule.target_mode == "LeftMostCard" else range(len(order) - 1, -1, -1)
     needs_active = rule.role == "trigger" or rule.attribute in (
@@ -436,9 +659,85 @@ def _skill_target_index(
         owned, card = order[idx]
         if needs_active and card.cooldown_ms <= 0:
             continue
-        if card_matches_condition(card, rule.condition, owned.tier):
+        if ctx is not None:
+            if ctx.matches(card, rule.condition, owned.tier):
+                return idx
+        elif card_matches_condition(card, rule.condition, owned.tier):
             return idx
     return None
+
+
+_SECTION_EXTRA_ATTRIBUTES = frozenset(
+    {
+        "CooldownMax",
+        "PercentCooldownReduction",
+        "FlatCooldownReduction",
+        "DamageAmount",
+        "BurnApplyAmount",
+        "PoisonApplyAmount",
+        "Lifesteal",
+        "CritChance",
+    }
+)
+
+
+def _board_synergy_power(
+    order: list[tuple[OwnedItem, CardItem]],
+    ctx: _BoardScoring,
+    info_in_order: list[_ItemInfo],
+    owned_ids: list[int],
+    skills: list[SkillCard] | None,
+) -> tuple[float, float]:
+    """Board-brede synergy en combat power; hangt niet van de bordvolgorde af.
+
+    Apart gehouden zodat de subset-selectie alleen dit deel hoeft te berekenen;
+    de optelsom en dus de score blijven identiek aan ``score_board_order``.
+    """
+    syn_score = 0.0
+    if skills:
+        matches = ctx._matches
+        card_ids = [id(c) for _, c in order]
+        for sk in skills:
+            for srule in sk.section_rules:
+                if not srule.is_combat:
+                    continue
+                cond_key = 0 if srule.condition is None else id(srule.condition)
+                matched_cnt = 0
+                for (o, c), cid in zip(order, card_ids):
+                    key = (cid, o.tier, cond_key)
+                    hit = matches.get(key)
+                    if hit is None:
+                        hit = ctx.matches(c, srule.condition, o.tier)
+                    if hit:
+                        matched_cnt += 1
+                if matched_cnt > 0:
+                    extra = 1.5 if srule.attribute in _SECTION_EXTRA_ATTRIBUTES else 0.0
+                    syn_score += min(36.0, matched_cnt * (7.5 + extra)) * srule.polarity
+
+    tag_counts: dict[str, int] = {}
+    all_produces: set[str] = set()
+    all_references: set[str] = set()
+    power_score = 0.0
+    power_by_owned = ctx._power
+
+    for info, oid in zip(info_in_order, owned_ids):
+        power_score += power_by_owned[oid]
+        for t in info.tags:
+            tag_counts[t] = tag_counts.get(t, 0) + 1
+        all_produces.update(info.produces)
+        all_references.update(info.references)
+
+    for t, cnt in tag_counts.items():
+        if cnt >= 2:
+            syn_score += (cnt - 1) * 3.2
+        if t in all_references:
+            syn_score += cnt * 2.5
+
+    for prod, ref in PRODUCER_PAIRS:
+        if prod in all_produces and ref in all_references:
+            syn_score += 5.5
+
+    return syn_score, power_score
 
 
 def score_board_order(
@@ -447,10 +746,15 @@ def score_board_order(
     skills: list[SkillCard] | None = None,
     slot_effects: dict[int, str] | None = None,
     slot_starts: list[int] | None = None,
+    ctx: _BoardScoring | None = None,
 ) -> tuple[float, float, float, float]:
+    """Scoort een bordvolgorde; ``ctx`` hergebruikt de voorberekende tabellen."""
     n = len(order)
     if n == 0:
         return (0.0, 0.0, 0.0, 0.0)
+
+    if ctx is None:
+        ctx = _BoardScoring(meta_counts)
 
     if slot_starts is not None and len(slot_starts) == n:
         starts = list(slot_starts)
@@ -461,39 +765,82 @@ def score_board_order(
             starts.append(cur_s)
             cur_s += max(1, c.slots)
 
+    owned_ids = [id(o) for o, _ in order]
+
+    # Dezelfde volgorde + starts binnen één optimalisatie geeft altijd dezelfde
+    # score; de local search vraagt die vaak opnieuw op.
+    memo_key = (
+        tuple(owned_ids),
+        tuple(starts),
+        id(skills),
+        id(slot_effects),
+    )
+    cached = ctx.memo.get(memo_key)
+    if cached is not None:
+        return cached
+
+    ctx.ensure(order, skills, owned_ids)
+    infos = ctx._info
+    power_by_owned = ctx._power
+    info_in_order: list[_ItemInfo] = []
+    for _, card in order:
+        info = infos.get(id(card))
+        info_in_order.append(info if info is not None else ctx.info(card))
+
     pos_score = 0.0
-    for i, (_owned_i, card_i) in enumerate(order):
-        for rule in card_i.positional_rules:
-            if not rule.is_combat:
-                continue
-            for j in _targets_for_rule(i, n, rule, slot_starts=starts, order=order):
-                owned_j, card_j = order[j]
-                if j == i and not rule.include_origin:
-                    continue
-                if card_matches_condition(card_j, rule.condition, owned_j.tier):
-                    pos_score += _rule_weight(rule, owned_j, card_j)
+    for i in range(n):
+        card_i = order[i][1]
+        left_adj = i > 0 and starts[i - 1] + order[i - 1][1].slots == starts[i]
+        right_adj = i + 1 < n and starts[i] + card_i.slots == starts[i + 1]
+        iid = owned_ids[i]
+        # Dezelfde volgorde van doelwitten als _targets_for_rule, maar zonder
+        # lijstopbouw: de gewichten staan al in de tabel.
+        for entry in info_in_order[i].rules:
+            weights = entry.weights
+            mode = entry.mode
+            if mode == _MODE_NEIGHBOR:
+                if left_adj:
+                    pos_score += weights[owned_ids[i - 1]]
+                if right_adj:
+                    pos_score += weights[owned_ids[i + 1]]
+                if entry.rule.include_origin:
+                    pos_score += weights[iid]
+            elif mode == _MODE_LEFT_CARD:
+                if left_adj:
+                    pos_score += weights[owned_ids[i - 1]]
+            elif mode == _MODE_RIGHT_CARD:
+                if right_adj:
+                    pos_score += weights[owned_ids[i + 1]]
+            elif mode == _MODE_ALL_LEFT:
+                for j in range(i):
+                    pos_score += weights[owned_ids[j]]
+                if entry.rule.include_origin:
+                    pos_score += weights[iid]
+            elif mode == _MODE_ALL_RIGHT:
+                if entry.rule.include_origin:
+                    pos_score += weights[iid]
+                for j in range(i + 1, n):
+                    pos_score += weights[owned_ids[j]]
+            elif mode == _MODE_LEFT_MOST:
+                if i != 0 or entry.rule.include_origin:
+                    pos_score += weights[owned_ids[0]]
+            elif mode == _MODE_RIGHT_MOST:
+                if i != n - 1 or entry.rule.include_origin:
+                    pos_score += weights[owned_ids[n - 1]]
 
     # Explicit Mutual Charge Loop bonus for adjacent Neighbor charge engines (e.g. Marbles <-> Yo-Yo)
     for i in range(n - 1):
-        c1 = order[i][1]
-        c2 = order[i + 1][1]
         if (
-            starts[i] + c1.slots == starts[i + 1]
-            and _has_neighbor_self_charge(c1)
-            and _has_neighbor_self_charge(c2)
+            starts[i] + order[i][1].slots == starts[i + 1]
+            and info_in_order[i].neighbor_charge
+            and info_in_order[i + 1].neighbor_charge
         ):
             pos_score += 28.0
 
     # Board socket effects (Jules Stoves/Coolers, Music Notes A-G)
     if slot_effects:
-        board_refs_heated = any(
-            "Heated" in c.references or "HeatedReference" in c.hidden_tags
-            for _, c in order
-        )
-        board_refs_chilled = any(
-            "Chilled" in c.references or "ChilledReference" in c.hidden_tags
-            for _, c in order
-        )
+        board_refs_heated = any(info.refs_heated for info in info_in_order)
+        board_refs_chilled = any(info.refs_chilled for info in info_in_order)
         for i, (owned_i, card_i) in enumerate(order):
             s0 = starts[i]
             occ = {
@@ -520,91 +867,36 @@ def score_board_order(
             for eff in occ:
                 if eff.startswith("Note_") and card_i.cooldown_ms > 0 and _card_matches_note(card_i, eff):
                     pos_score += 18.0 + min(
-                        8.0, compute_item_combat_power(owned_i, card_i, meta_counts) * 0.12
+                        8.0, power_by_owned[id(owned_i)] * 0.12
                     )
 
-    # Active Skill positional & section rules
-    syn_score = 0.0
+    # Active Skill positional rules
     if skills:
         for sk in skills:
             for rule in sk.positional_rules:
                 if not rule.is_combat or rule.target_mode not in ("LeftMostCard", "RightMostCard"):
                     continue
-                idx = _skill_target_index(order, rule)
+                idx = _skill_target_index(order, rule, ctx)
                 if idx is None:
                     continue
                 _owned_t, card_t = order[idx]
-                ench_q = (
-                    0.35
-                    if _owned_t.enchantment in ("Shiny", "Obsidian", "Deadly", "Radiant")
-                    else (0.20 if _owned_t.enchantment else 0.0)
-                )
-                q = (
-                    1.0
-                    + (0.45 if card_t.has_self_charge_trigger else 0.0)
-                    + (0.35 if card_t.has_scaling else 0.0)
-                    + ench_q
-                    + min(0.5, 2500.0 / max(1500, card_t.cooldown_ms or 5000))
-                )
-                pos_score += (14.0 * q) * rule.polarity
+                pos_score += ctx.skill_value(rule, _owned_t, card_t)
                 edge_bonus = 5.0 if rule.condition is None else 1.5
                 if (rule.target_mode == "LeftMostCard" and idx == 0) or (
                     rule.target_mode == "RightMostCard" and idx == n - 1
                 ):
                     pos_score += edge_bonus * rule.polarity
 
-            for srule in sk.section_rules:
-                if not srule.is_combat:
-                    continue
-                matched_cnt = sum(
-                    1
-                    for o, c in order
-                    if card_matches_condition(c, srule.condition, o.tier)
-                )
-                if matched_cnt > 0:
-                    extra = (
-                        1.5
-                        if srule.attribute
-                        in (
-                            "CooldownMax",
-                            "PercentCooldownReduction",
-                            "FlatCooldownReduction",
-                            "DamageAmount",
-                            "BurnApplyAmount",
-                            "PoisonApplyAmount",
-                            "Lifesteal",
-                            "CritChance",
-                        )
-                        else 0.0
-                    )
-                    syn_score += min(36.0, matched_cnt * (7.5 + extra)) * srule.polarity
-
     # Non-positional board-wide tag & producer<->reference synergy + real combat power
-    tag_counts: dict[str, int] = {}
-    all_produces: set[str] = set()
-    all_references: set[str] = set()
-    power_score = 0.0
-
-    for owned, card in order:
-        power_score += compute_item_combat_power(owned, card, meta_counts)
-        for t in card.tags:
-            if t != "Loot":
-                tag_counts[t] = tag_counts.get(t, 0) + 1
-        all_produces.update(card.produces)
-        all_references.update(card.references)
-
-    for t, cnt in tag_counts.items():
-        if cnt >= 2:
-            syn_score += (cnt - 1) * 3.2
-        if t in all_references:
-            syn_score += cnt * 2.5
-
-    for prod, ref in PRODUCER_PAIRS:
-        if prod in all_produces and ref in all_references:
-            syn_score += 5.5
+    syn_score, power_score = _board_synergy_power(
+        order, ctx, info_in_order, owned_ids, skills
+    )
 
     total = pos_score + syn_score + power_score
-    return (total, pos_score, syn_score, power_score)
+    result = (total, pos_score, syn_score, power_score)
+    if len(ctx.memo) < _SCORE_MEMO_LIMIT:
+        ctx.memo[memo_key] = result
+    return result
 
 
 def _best_starts_for_order(
@@ -613,6 +905,7 @@ def _best_starts_for_order(
     meta_counts: dict[str, int] | None = None,
     skills: list[SkillCard] | None = None,
     slot_effects: dict[int, str] | None = None,
+    ctx: _BoardScoring | None = None,
 ) -> tuple[list[int], tuple[float, float, float, float]]:
     n = len(order)
     if n == 0:
@@ -636,6 +929,7 @@ def _best_starts_for_order(
             skills=skills,
             slot_effects=slot_effects,
             slot_starts=base_starts,
+            ctx=ctx,
         )
 
     suffix_slots = [0] * (n + 1)
@@ -684,6 +978,7 @@ def _best_starts_for_order(
         skills=skills,
         slot_effects=slot_effects,
         slot_starts=best_starts,
+        ctx=ctx,
     )
     best_key = (best_sc[0], 0, 0)
     for cand in candidates:
@@ -693,6 +988,7 @@ def _best_starts_for_order(
             skills=skills,
             slot_effects=slot_effects,
             slot_starts=cand,
+            ctx=ctx,
         )
         gaps = (cand[-1] + max(1, order[-1][1].slots) - cand[0]) - total_slots
         key = (round(sc[0], 5), -gaps, -cand[0])
@@ -854,16 +1150,25 @@ def find_best_order(
     fast: bool = False,
     max_slots: int = MAX_BOARD_SLOTS,
     slot_effects: dict[int, str] | None = None,
+    ctx: _BoardScoring | None = None,
 ) -> tuple[list[tuple[OwnedItem, CardItem]], tuple[float, float, float, float]]:
     k = len(items)
     has_slot_eff = bool(slot_effects and any(v for v in slot_effects.values()))
 
+    if ctx is None:
+        ctx = _BoardScoring(meta_counts)
+
     def _eval(cand: list[tuple[OwnedItem, CardItem]]) -> tuple[float, float, float, float]:
         if has_slot_eff:
             return _best_starts_for_order(
-                cand, max_slots, meta_counts, skills=skills, slot_effects=slot_effects
+                cand,
+                max_slots,
+                meta_counts,
+                skills=skills,
+                slot_effects=slot_effects,
+                ctx=ctx,
             )[1]
-        return score_board_order(cand, meta_counts, skills=skills)
+        return score_board_order(cand, meta_counts, skills=skills, ctx=ctx)
 
     if k <= 1:
         return list(items), _eval(items)
@@ -879,15 +1184,16 @@ def find_best_order(
         return best_perm, best_scores
 
     rng = random.Random(42)
-    base = sorted(
-        items,
-        key=lambda pair: (
-            1 if _has_neighbor_self_charge(pair[1]) else 0,
-            len([r for r in pair[1].positional_rules if r.is_combat]),
-            compute_item_combat_power(pair[0], pair[1], meta_counts),
-        ),
-        reverse=True,
-    )
+
+    def _base_key(pair: tuple[OwnedItem, CardItem]) -> tuple[int, int, float]:
+        owned, card = pair
+        return (
+            1 if ctx.info(card).neighbor_charge else 0,
+            len([r for r in card.positional_rules if r.is_combat]),
+            ctx.power(owned, card),
+        )
+
+    base = sorted(items, key=_base_key, reverse=True)
     n_shuffles = 2 if (fast and has_slot_eff) else (3 if fast else (4 if has_slot_eff else 8))
     candidates = [list(items), base]
     for _ in range(n_shuffles):
@@ -938,11 +1244,15 @@ def _select_board_subset(
     max_slots: int = MAX_BOARD_SLOTS,
     skills: list[SkillCard] | None = None,
     slot_effects: dict[int, str] | None = None,
+    ctx: _BoardScoring | None = None,
 ) -> tuple[
     list[tuple[OwnedItem, CardItem]],
     list[tuple[OwnedItem, CardItem]],
     list[tuple[OwnedItem, CardItem]],
 ]:
+    if ctx is None:
+        ctx = _BoardScoring(meta_counts)
+
     combat_pairs = [(o, c) for o, c in items if c.is_combat_item]
     non_combat_stash = [(o, c) for o, c in items if not c.is_combat_item]
 
@@ -958,7 +1268,7 @@ def _select_board_subset(
 
     def _approx_val(pair: tuple[OwnedItem, CardItem]) -> float:
         o, c = pair
-        base = compute_item_combat_power(o, c, meta_counts)
+        base = ctx.power(o, c)
         base += len([r for r in c.positional_rules if r.is_combat]) * 4.5
         base += sum(tag_freq.get(t, 1) - 1 for t in c.tags) * 1.5
         if o.section == "Player":
@@ -986,12 +1296,21 @@ def _select_board_subset(
                     break
                 sub.append(top_pool[idx])
         else:
-            _, _, syn, pwr = score_board_order(sub, meta_counts, skills=skills)
+            sub_ids = [id(o) for o, _ in sub]
+            ctx.ensure(sub, skills, sub_ids)
+            infos = ctx._info
+            sub_infos: list[_ItemInfo] = []
+            for _, c in sub:
+                info = infos.get(id(c))
+                sub_infos.append(info if info is not None else ctx.info(c))
+            # Alleen synergy en power: de positie-ordering volgt later in
+            # find_best_order en telt hier toch niet mee.
+            syn, pwr = _board_synergy_power(sub, ctx, sub_infos, sub_ids, skills)
             pos_pot = sum(
                 len([r for r in c.positional_rules if r.is_combat]) * 5.0
                 for _, c in sub
             )
-            charge_cnt = sum(1 for _, c in sub if _has_neighbor_self_charge(c))
+            charge_cnt = sum(1 for _, c in sub if ctx.info(c).neighbor_charge)
             loop_pot = max(0, charge_cnt - 1) * 26.0
             slot_hint = 0.0
             if slot_effects:
@@ -1020,6 +1339,7 @@ def _select_board_subset(
             fast=(len(sub) >= 7),
             max_slots=max_slots,
             slot_effects=slot_effects,
+            ctx=ctx,
         )
         final_rank = (
             real_total
@@ -1119,6 +1439,7 @@ def optimize_placement(
         }
 
     meta_counts = _build_meta_counts(builds)
+    ctx = _BoardScoring(meta_counts, pairs, skills)
     current_board_pairs = sorted(
         [(o, c) for o, c in pairs if o.section == "Player"],
         key=lambda p: p[0].socket,
@@ -1149,6 +1470,7 @@ def optimize_placement(
                 skills=skills,
                 slot_effects=slot_effects,
                 slot_starts=cur_starts,
+                ctx=ctx,
             )[0],
             1,
         )
@@ -1162,6 +1484,7 @@ def optimize_placement(
         max_slots=max_slots,
         skills=skills,
         slot_effects=slot_effects,
+        ctx=ctx,
     )
     best_order, _ = find_best_order(
         chosen,
@@ -1169,6 +1492,7 @@ def optimize_placement(
         skills=skills,
         max_slots=max_slots,
         slot_effects=slot_effects,
+        ctx=ctx,
     )
     best_starts, (total, pos_s, syn_s, _pwr_s) = _best_starts_for_order(
         best_order,
@@ -1176,6 +1500,7 @@ def optimize_placement(
         meta_counts,
         skills=skills,
         slot_effects=slot_effects,
+        ctx=ctx,
     )
 
     if previous_proposal:
@@ -1188,6 +1513,7 @@ def optimize_placement(
                 skills=skills,
                 slot_effects=slot_effects,
                 slot_starts=prev_starts,
+                ctx=ctx,
             )
             prev_total = prev_scores[0]
             margin = max(HYSTERESIS_MIN_DELTA, prev_total * HYSTERESIS_REL_DELTA)
