@@ -28,6 +28,9 @@ MAX_COLLAPSED_HEIGHT = 160
 COLLAPSED_OPACITY = 0.58
 BACKEND_LOG_BACKUPS = 5
 EXPANDED_OPACITY = 1.0
+AUTOSIZE_MIN_DELTA = 6
+"""Ignore autosize requests that differ less than this (logical px) from the
+current height, so small re-renders don't make the window jitter."""
 DEFAULT_GEOMETRY = {"x": 24, "y": 24, "width": 410, "height": 740}
 
 
@@ -206,6 +209,54 @@ def _set_window_opacity(win: Any, opacity: float) -> bool:
         return False
 
 
+def _max_height_to_work_area(win: Any) -> int | None:
+    """Logical px from the window's top edge to the bottom of its monitor's work area.
+
+    Used by autosize (HOME-189) so a long pane never grows the window past the
+    taskbar/screen bottom. ``None`` when it can't be determined.
+    """
+    if win is None or sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        from webview.platforms import winforms
+
+        uid = getattr(win, "uid", None)
+        form = winforms.BrowserView.instances.get(uid) if uid else None
+        if form is None or not hasattr(form, "Handle"):
+            return None
+        hwnd = int(form.Handle.ToInt64())
+        if not hwnd:
+            return None
+
+        class _MonitorInfo(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", wintypes.RECT),
+                ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        user32 = ctypes.windll.user32
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
+            return None
+        monitor_default_to_nearest = 2
+        hmon = user32.MonitorFromWindow(wintypes.HWND(hwnd), monitor_default_to_nearest)
+        info = _MonitorInfo()
+        info.cbSize = ctypes.sizeof(_MonitorInfo)
+        if not hmon or not user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+            return None
+        try:
+            scale = float(form._scale) or 1.0
+        except Exception:
+            scale = 1.0
+        return int((info.rcWork.bottom - rect.top) / scale)
+    except Exception:
+        return None
+
+
 def _clamp_geometry(raw: Any) -> dict[str, int]:
     geom = dict(DEFAULT_GEOMETRY)
     if isinstance(raw, dict):
@@ -239,12 +290,14 @@ class OverlayApi:
         initial_geom: dict[str, int],
         initial_collapsed: bool,
         shutdown_fn: Any = None,
+        initial_autosize: bool = True,
     ) -> None:
         self._host = host
         self._port = port
         self._geom = dict(initial_geom)
         self._collapsed = bool(initial_collapsed)
         self._collapsed_height = COLLAPSED_HEIGHT
+        self._autosize = bool(initial_autosize)
         self._shutdown_fn = shutdown_fn
         self._window: Any = None
         self._shutdown_lock = threading.Lock()
@@ -259,6 +312,7 @@ class OverlayApi:
             "expanded_height": self._geom["height"],
             "collapsed_height": self._collapsed_height,
             "collapsed": self._collapsed,
+            "autosize": self._autosize,
         }
 
     def move_window(self, x: int, y: int) -> bool:
@@ -360,6 +414,44 @@ class OverlayApi:
             return True
         except Exception:
             return False
+
+    def set_autosize(self, enabled: bool) -> bool:
+        """Toggle automatic window height (HOME-189); persisted in settings."""
+        self._autosize = bool(enabled)
+        try:
+            settings = load_settings()
+            settings["overlay_autosize"] = self._autosize
+            save_settings(settings)
+        except Exception:
+            pass
+        return self._autosize
+
+    def autosize_height(self, height: int) -> int:
+        """Fit the expanded window height to the content height the page measured.
+
+        Only the height changes; the width stays what the user chose. Clamped to
+        ``MIN_EXPANDED_HEIGHT`` and to the bottom of the monitor's work area.
+        Returns the resulting window height, or 0 when nothing was resized.
+        """
+        win = self._window
+        if win is None or not self._autosize or self._collapsed:
+            return 0
+        try:
+            want = int(round(float(height)))
+        except (TypeError, ValueError):
+            return 0
+        target = max(MIN_EXPANDED_HEIGHT, want)
+        max_h = _max_height_to_work_area(win)
+        if max_h is not None:
+            target = min(target, max(MIN_EXPANDED_HEIGHT, max_h))
+        if abs(target - self._geom["height"]) < AUTOSIZE_MIN_DELTA:
+            return 0
+        try:
+            win.resize(max(MIN_WIDTH, self._geom["width"]), target)
+        except Exception:
+            return 0
+        self._geom["height"] = target
+        return target
 
     def set_opacity(self, opacity: float) -> bool:
         return _set_window_opacity(self._window, opacity)
@@ -548,6 +640,7 @@ def launch_overlay(
     settings = load_settings()
     geom = _clamp_geometry(settings.get("overlay_geometry"))
     collapsed = bool(settings.get("overlay_collapsed", False))
+    autosize = bool(settings.get("overlay_autosize", True))
     init_h = COLLAPSED_HEIGHT if collapsed else geom["height"]
 
     # Called from the JS-bridge thread (quit button) and from the main thread
@@ -570,6 +663,7 @@ def launch_overlay(
         initial_geom=geom,
         initial_collapsed=collapsed,
         shutdown_fn=_shutdown,
+        initial_autosize=autosize,
     )
 
     url = f"http://{host}:{port}/overlay"

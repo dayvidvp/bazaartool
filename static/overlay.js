@@ -15,6 +15,10 @@
   let isCollapsed = false;
   let expandedHeight = 740;
   let lastSyncedCollapsedHeight = 0;
+  // HOME-189: vensterhoogte volgt de inhoud van de actieve tab.
+  let autosizeEnabled = true;
+  let windowActionActive = false;
+  let autosizeTimer = 0;
   let pywebviewApiReady = Boolean(
     window.pywebview &&
     window.pywebview.api &&
@@ -128,6 +132,68 @@
       if (show) pane.setAttribute("tabindex", "0");
       else pane.removeAttribute("tabindex");
     });
+    scheduleAutosize(0);
+  }
+
+  // Hoogte (CSS px) die het venster nodig heeft om de actieve tab volledig te tonen.
+  function measureNeededHeight() {
+    const content = $("content");
+    const pane = $(`pane-${activeTab}`);
+    if (!content || !pane || pane.hidden) return 0;
+    const cRect = content.getBoundingClientRect();
+    let bottom = pane.getBoundingClientRect().bottom;
+    const sugg = $("offer-suggestions");
+    if (sugg && !sugg.hidden && pane.contains(sugg)) {
+      bottom = Math.max(bottom, sugg.getBoundingClientRect().bottom);
+    }
+    const padBottom = parseFloat(getComputedStyle(content).paddingBottom) || 0;
+    // Positie binnen de scrollbare inhoud + header/tabs erboven + 1px shell-rand + marge.
+    return Math.ceil(cRect.top + (bottom - cRect.top + content.scrollTop) + padBottom + 3);
+  }
+
+  function canAutosize() {
+    return (
+      autosizeEnabled &&
+      !isCollapsed &&
+      !windowActionActive &&
+      hasPyWebView() &&
+      typeof window.pywebview.api.autosize_height === "function"
+    );
+  }
+
+  function scheduleAutosize(delay = 80) {
+    if (autosizeTimer || !canAutosize()) return;
+    autosizeTimer = setTimeout(applyAutosize, delay);
+  }
+
+  async function applyAutosize() {
+    autosizeTimer = 0;
+    if (!canAutosize()) return;
+    const need = measureNeededHeight();
+    if (!need) return;
+    try {
+      const h = await window.pywebview.api.autosize_height(need);
+      if (h) expandedHeight = h;
+    } catch (err) {
+      console.error("autosize_height failed", err);
+    }
+  }
+
+  function renderAutosizeButton() {
+    const btn = $("btn-autosize");
+    if (!btn) return;
+    btn.classList.toggle("active", autosizeEnabled);
+    btn.setAttribute("aria-pressed", autosizeEnabled ? "true" : "false");
+  }
+
+  function setupAutosizeObserver() {
+    if (typeof ResizeObserver !== "function") return;
+    const ro = new ResizeObserver(() => scheduleAutosize());
+    ["drag-header", "tabs-bar", "offer-suggestions"].forEach((id) => {
+      const el = $(id);
+      if (el) ro.observe(el);
+    });
+    document.querySelectorAll(".tab-pane").forEach((pane) => ro.observe(pane));
   }
 
   function measureCollapsedHeight() {
@@ -1401,6 +1467,7 @@
       if (e.button !== 0 || e.target.closest("[data-no-drag='true']")) return;
       if (!hasPyWebView()) return;
       pointerDown = true;
+      windowActionActive = true;
       activeAction = null;
       dragStartX = e.screenX;
       dragStartY = e.screenY;
@@ -1430,6 +1497,7 @@
       if (e.button !== 0 || !hasPyWebView() || isCollapsed) return;
       e.preventDefault();
       pointerDown = true;
+      windowActionActive = true;
       activeAction = null;
       resStartX = e.screenX;
       resStartY = e.screenY;
@@ -1466,8 +1534,10 @@
 
     async function finishPointerAction() {
       const wasAction = activeAction;
+      const wasDown = pointerDown;
       pointerDown = false;
       activeAction = null;
+      windowActionActive = false;
       if (!wasAction || !hasPyWebView()) return;
 
       if (wasAction === "drag") {
@@ -1489,6 +1559,8 @@
           console.error("save_geometry failed", err);
         }
       }
+      // Na verslepen naar een ander scherm of na breedte-aanpassing opnieuw passend maken.
+      if (wasDown) scheduleAutosize(0);
     }
 
     window.addEventListener("mouseup", finishPointerAction);
@@ -1507,6 +1579,10 @@
         curY = st.y;
         curW = st.width;
         expandedHeight = st.expanded_height || 740;
+        autosizeEnabled = st.autosize !== false;
+        const autoBtn = $("btn-autosize");
+        if (autoBtn) autoBtn.hidden = false;
+        renderAutosizeButton();
         applyCollapsedClass(st.collapsed);
         if (st.collapsed) {
           requestAnimationFrame(() => {
@@ -1514,6 +1590,8 @@
             lastSyncedCollapsedHeight = ch;
             window.pywebview.api.set_collapsed(true, expandedHeight, ch).catch(() => {});
           });
+        } else {
+          scheduleAutosize(0);
         }
       } catch (err) {
         console.error("get_window_state failed", err);
@@ -1619,8 +1697,25 @@
         } catch (err) {
           console.error("set_collapsed failed", err);
         }
+        if (!next) scheduleAutosize(0);
       }
     });
+
+    const autoBtn = $("btn-autosize");
+    if (autoBtn) {
+      autoBtn.addEventListener("click", async () => {
+        if (!hasPyWebView() || typeof window.pywebview.api.set_autosize !== "function") return;
+        autosizeEnabled = !autosizeEnabled;
+        renderAutosizeButton();
+        try {
+          autosizeEnabled = Boolean(await window.pywebview.api.set_autosize(autosizeEnabled));
+        } catch (err) {
+          console.error("set_autosize failed", err);
+        }
+        renderAutosizeButton();
+        if (autosizeEnabled) scheduleAutosize(0);
+      });
+    }
 
     const shellEl = $("shell");
     if (shellEl) {
@@ -1930,6 +2025,7 @@
 
   setupWindowControls();
   setupInteractions();
+  setupAutosizeObserver();
   api("/api/state").then(renderAll).catch(() => {});
   connectWs();
   startClientDiag();

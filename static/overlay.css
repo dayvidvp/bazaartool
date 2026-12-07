@@ -165,6 +165,15 @@ body {
   color: var(--accent);
 }
 
+.icon-btn[hidden] {
+  display: none;
+}
+
+.icon-btn.active {
+  border-color: rgba(240, 179, 75, 0.55);
+  color: var(--accent);
+}
+
 .icon-btn-danger:hover {
   border-color: var(--bad);
   color: var(--bad);

@@ -2037,6 +2037,49 @@ class TestMonoAndOverlay(unittest.TestCase):
         self.assertIn('t("ov.battle_end_shield", { shield: fmtNum(lastPt.p_sh ?? 0) })', overlay_js)
         self.assertIn('t("ov.battle_end_shield", { shield: fmtNum(lastPt.o_sh ?? 0) })', overlay_js)
 
+    def test_44_overlay_autosize_height_fits_content_and_is_toggleable(self) -> None:
+        from backend import overlay as ov_mod
+
+        class _DummyWin:
+            def __init__(self) -> None:
+                self.uid = "dummy"
+                self.resizes: list[tuple[int, int]] = []
+
+            def resize(self, w: int, h: int) -> None:
+                self.resizes.append((w, h))
+
+        api = ov_mod.OverlayApi("127.0.0.1", 8765, {"x": 24, "y": 24, "width": 410, "height": 740}, False)
+        self.assertTrue(api.get_window_state()["autosize"])
+        self.assertEqual(api.autosize_height(500), 0)  # no window yet
+        win = _DummyWin()
+        api._window = win
+
+        with patch.object(ov_mod, "_max_height_to_work_area", return_value=900), patch.object(
+            ov_mod, "save_settings"
+        ) as save_mock, patch.object(ov_mod, "load_settings", return_value={}):
+            # Shrinks to content, only height changes
+            self.assertEqual(api.autosize_height(480), 480)
+            self.assertEqual(win.resizes[-1], (410, 480))
+            self.assertEqual(api.get_window_state()["height"], 480)
+            # Small differences are ignored (no jitter)
+            self.assertEqual(api.autosize_height(483), 0)
+            self.assertEqual(len(win.resizes), 1)
+            # Never below the expanded minimum, never past the work area
+            self.assertEqual(api.autosize_height(100), ov_mod.MIN_EXPANDED_HEIGHT)
+            self.assertEqual(api.autosize_height(2400), 900)
+            # Off: no resizing, setting persisted
+            self.assertFalse(api.set_autosize(False))
+            self.assertEqual(save_mock.call_args[0][0]["overlay_autosize"], False)
+            self.assertEqual(api.autosize_height(500), 0)
+            self.assertTrue(api.set_autosize(True))
+            # Collapsed: no autosize
+            api._collapsed = True
+            self.assertEqual(api.autosize_height(500), 0)
+
+        overlay_js = (Path(__file__).resolve().parent.parent / "static" / "overlay.js").read_text(encoding="utf-8")
+        self.assertIn("autosize_height", overlay_js)
+        self.assertIn("ResizeObserver", overlay_js)
+
 
 if __name__ == "__main__":
     unittest.main()
