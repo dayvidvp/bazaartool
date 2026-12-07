@@ -1,0 +1,171 @@
+"""Aanbevelingencache en twee-fasen-broadcast (HOME-186)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import threading
+import unittest
+from unittest import mock
+
+os.environ["BAZAAR_NO_MONO"] = "1"
+
+from backend import main as main_mod
+from backend import optimizer as opt_mod
+from backend.log_watcher import OwnedItem
+from backend.main import AppContext
+from backend.optimizer import (
+    build_upgrade_advice,
+    match_meta_builds,
+    optimize_placement,
+    recommend_encounters,
+    recommend_offers,
+    recommend_skills,
+)
+
+REC_KEYS = (
+    "optimization",
+    "matched_builds",
+    "recommendations",
+    "skill_recommendations",
+    "encounter_recommendations",
+    "upgrade_advice",
+)
+
+
+class _FakeWs:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def send_text(self, text: str) -> None:
+        self.sent.append(json.loads(text))
+
+
+def _make_ctx() -> AppContext:
+    """Vaste state: board, stash, een skill en offers van elk type."""
+    ctx = AppContext()
+    gd = ctx.gamedata
+    st = ctx.state
+    st.reset_run(source="manual", keep_hero=False)
+    st.hero = "Dooley"
+    st.set_manual_max_slots(4)
+
+    def owned(iid: str, title: str, socket: int, section: str) -> OwnedItem:
+        c = gd.get_item_by_title(title)
+        return OwnedItem(iid, c.id, c.title, c.size, c.slots, "Bronze", socket, section)
+
+    st.board = [owned("yo", "Yo-Yo", 0, "Player"), owned("bb", "Badblocker", 1, "Player")]
+    st.stash = [owned("mb", "Marbles", 0, "Storage")]
+    st.add_manual_skill(gd.get_skill_by_title("Right-Handed").id)
+    st.add_offer(gd.get_item_by_title("Slingshot").id, source="manual", confidence=100.0)
+    skill = next(s for s in gd.skills_by_id.values() if s.title != "Right-Handed")
+    st.add_offered_skill(skill.id, source="manual", confidence=100.0)
+    enc = gd.search_encounters("", limit=1)[0]
+    st.add_offered_encounter(enc["id"], source="manual", confidence=100.0)
+    ctx.builds_store.builds = [
+        {"id": "a", "hero": "Dooley", "item_ids": [st.board[0].template_id], "item_titles": ["Yo-Yo"]},
+        {"id": "b", "hero": "Vanessa", "item_ids": [st.stash[0].template_id], "item_titles": ["Marbles"]},
+    ]
+    return ctx
+
+
+class TestPayloadCache(unittest.TestCase):
+    def test_recommendations_identical_to_uncached_calls(self) -> None:
+        """Gedeelde baseline en cache geven hetzelfde als losse optimizer-aanroepen."""
+        ctx = _make_ctx()
+        st, gd, builds = ctx.state, ctx.gamedata, ctx.builds_store.builds
+        payload = ctx.compute_payload()
+
+        owned = st.all_owned_items()
+        common = {"max_slots": 4, "slot_effects": st.slot_effects}
+        skills = st.active_skill_cards()
+        encounters = recommend_encounters(
+            st.hero, owned, st.offered_encounters, builds, gd,
+            max_slots=4, active_skills=skills, day=st.day, player=ctx._player_combatant(),
+        )
+        expected = {
+            "optimization": optimize_placement(owned, gd, builds=builds, skills=skills, **common),
+            "matched_builds": match_meta_builds(st.hero, owned, builds, limit=8, gamedata=gd),
+            "recommendations": recommend_offers(
+                st.hero, owned, st.offered_items, builds, gd, skills=skills, **common
+            ),
+            "skill_recommendations": recommend_skills(
+                st.hero, owned, st.offered_skills, builds, gd, current_skills=skills, **common
+            ),
+            "encounter_recommendations": encounters,
+            "upgrade_advice": build_upgrade_advice(
+                st.hero, owned, builds, gd, phase=st.phase,
+                current_encounter=st.current_encounter,
+                encounter_recommendations=encounters, skills=skills, **common
+            ),
+        }
+        self.assertTrue(payload["recommendations"] and payload["skill_recommendations"])
+        for key in REC_KEYS:
+            self.assertEqual(payload[key], expected[key], key)
+
+    def test_optimizer_only_reruns_when_relevant_input_changes(self) -> None:
+        ctx = _make_ctx()
+        with mock.patch.object(
+            opt_mod, "optimize_placement", wraps=opt_mod.optimize_placement
+        ) as inner, mock.patch.object(main_mod, "optimize_placement", inner):
+            ctx.compute_payload()
+            # 1x huidig bord, 1x baseline, 1x per offer en per skill-offer.
+            self.assertEqual(inner.call_count, 4)
+
+            ctx.state.gold = 42
+            ctx.state.hour = 3
+            ctx.state.day = 5
+            ctx.state.add_event("x")
+            p = ctx.compute_payload()
+            self.assertEqual(inner.call_count, 4)
+            self.assertEqual(p["state"]["gold"], 42)
+
+            ctx.state.board[0].tier = "Gold"
+            ctx.compute_payload()
+            self.assertEqual(inner.call_count, 8)
+
+            ctx.language = "en"
+            ctx.compute_payload()
+            self.assertEqual(inner.call_count, 12)
+
+            ctx.builds_store.builds = list(ctx.builds_store.builds[:1])
+            ctx.compute_payload()
+            self.assertEqual(inner.call_count, 16)
+
+    def test_broadcast_pushes_state_before_recompute_is_done(self) -> None:
+        ctx = _make_ctx()
+        release = threading.Event()
+        real = ctx._compute_core
+
+        def slow_core(inp):
+            release.wait(10)
+            return real(inp)
+
+        async def scenario() -> _FakeWs:
+            ws = _FakeWs()
+            ctx.ws_clients.add(ws)
+            with mock.patch.object(ctx, "_compute_core", side_effect=slow_core):
+                await ctx.broadcast_state()
+                self.assertEqual(len(ws.sent), 1)
+                self.assertEqual(ws.sent[0]["recommendations"], [])
+
+                # Nieuwe snapshot terwijl de berekening loopt: state gaat meteen door.
+                ctx.state.gold = 7
+                await ctx.broadcast_state()
+                self.assertEqual(ws.sent[-1]["state"]["gold"], 7)
+
+                release.set()
+                await ctx._refresh_task
+                await ctx._broadcast_task
+            return ws
+
+        ws = asyncio.run(scenario())
+        self.assertEqual(len(ws.sent), 3)
+        self.assertEqual(set(ws.sent[0]), set(ws.sent[-1]))
+        self.assertTrue(ws.sent[-1]["recommendations"])
+        self.assertIsNone(ctx._refresh_task)
+
+
+if __name__ == "__main__":
+    unittest.main()
