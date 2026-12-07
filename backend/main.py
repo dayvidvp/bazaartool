@@ -6,8 +6,10 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import time
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any, Callable
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -39,6 +41,7 @@ from .log_watcher import LogWatcher, RunState, min_slots_for_socket_span
 from .mono_manager import MonoCaptureManager, is_frida_available, status_label
 from .ocr_scanner import HoverScanController, OcrScanner, OcrWorker, list_monitors
 from .optimizer import (
+    baseline_placement,
     build_upgrade_advice,
     match_meta_builds,
     optimization_state_key,
@@ -172,6 +175,13 @@ class AppContext:
         self.last_payload_ms: float = 0.0
         self.last_payload_bytes: int = 0
         self._last_optimization: tuple[tuple[Any, ...], list[tuple[str, int]]] | None = None
+        # Aanbevelingencache (HOME-186): ``_core`` = optimizer-werk, ``_recs`` = volledig blok.
+        self._core: tuple[str, dict[str, Any]] | None = None
+        self._recs: tuple[str, dict[str, Any]] | None = None
+        self._recs_lock = threading.Lock()
+        self._send_lock = asyncio.Lock()
+        self._refresh_task: asyncio.Task[Any] | None = None
+        self.last_recompute_ms: float = 0.0
 
     def _player_combatant(self) -> CombatantSpec | None:
         """Player side for the win-chance sim; only built when a monster fight is offered."""
@@ -185,16 +195,61 @@ class AppContext:
             logger.exception("Kon speler-combatant niet opbouwen")
             return None
 
-    def compute_payload(self) -> dict[str, Any]:
-        set_language(self.language)
-        owned = self.state.all_owned_items()
-        max_slots = self.state.effective_max_slots()
-        active_skills = self.state.active_skill_cards()
+    def _recommendation_inputs(self) -> dict[str, Any]:
+        """Kopie van alles waar de aanbevelingen van afhangen, met cachesleutels.
+
+        De berekening draait in een thread en leest alleen deze kopie, zodat een
+        snapshot die intussen binnenkomt het resultaat onder de sleutel niet vervuilt.
+        """
+        st = self.state
+        builds = self.builds_store.builds
+        inp: dict[str, Any] = {
+            "language": self.language,
+            "hero": st.hero,
+            "owned": [replace(o) for o in st.all_owned_items()],
+            "max_slots": st.effective_max_slots(),
+            "skills": st.active_skill_cards(),
+            "slot_effects": dict(st.slot_effects),
+            "offered_items": [dict(o) for o in st.offered_items],
+            "offered_skills": [dict(o) for o in st.offered_skills],
+            "offered_encounters": [dict(o) for o in st.offered_encounters],
+            "day": st.day,
+            "phase": st.phase,
+            "current_encounter": dict(st.current_encounter) if st.current_encounter else None,
+            "player": self._player_combatant(),
+            "builds": builds,
+        }
+        inp["core_key"] = repr(
+            (
+                inp["language"],
+                inp["hero"],
+                inp["owned"],
+                inp["max_slots"],
+                [sk.id for sk in inp["skills"]],
+                sorted(inp["slot_effects"].items()),
+                inp["offered_items"],
+                inp["offered_skills"],
+                (id(builds), len(builds), self.builds_store.fetched_at),
+            )
+        )
+        inp["key"] = repr(
+            (
+                inp["core_key"],
+                inp["offered_encounters"],
+                inp["day"],
+                inp["phase"],
+                inp["current_encounter"],
+                inp["player"],
+            )
+        )
+        return inp
+
+    def _compute_core(self, inp: dict[str, Any]) -> dict[str, Any]:
+        """Het dure deel (``optimize_placement``): alleen bij gewijzigde items/skills/offers."""
+        hero, owned, builds = inp["hero"], inp["owned"], inp["builds"]
+        max_slots, skills, slot_effects = inp["max_slots"], inp["skills"], inp["slot_effects"]
         opt_key = optimization_state_key(
-            owned,
-            max_slots=max_slots,
-            skills=active_skills,
-            slot_effects=self.state.slot_effects,
+            owned, max_slots=max_slots, skills=skills, slot_effects=slot_effects
         )
         last_opt = self._last_optimization
         prev_proposal = (
@@ -203,10 +258,10 @@ class AppContext:
         optimization = optimize_placement(
             owned,
             self.gamedata,
-            builds=self.builds_store.builds,
+            builds=builds,
             max_slots=max_slots,
-            skills=active_skills,
-            slot_effects=self.state.slot_effects,
+            skills=skills,
+            slot_effects=slot_effects,
             previous_proposal=prev_proposal,
         )
         self._last_optimization = (
@@ -217,61 +272,116 @@ class AppContext:
                 if it.get("instance_id")
             ],
         )
-        matched_builds = match_meta_builds(
-            self.state.hero, owned, self.builds_store.builds, limit=8, gamedata=self.gamedata
+        baseline = (
+            baseline_placement(
+                hero, owned, builds, self.gamedata, max_slots, skills, slot_effects
+            )
+            if inp["offered_items"] or inp["offered_skills"]
+            else None
         )
-        recommendations = recommend_offers(
-            self.state.hero,
-            owned,
-            self.state.offered_items,
-            self.builds_store.builds,
-            self.gamedata,
-            max_slots=max_slots,
-            skills=active_skills,
-            slot_effects=self.state.slot_effects,
-        )
-        skill_recommendations = recommend_skills(
-            self.state.hero,
-            owned,
-            self.state.offered_skills,
-            self.builds_store.builds,
-            self.gamedata,
-            max_slots=max_slots,
-            current_skills=active_skills,
-            slot_effects=self.state.slot_effects,
-        )
-        encounter_recommendations = recommend_encounters(
-            self.state.hero,
-            owned,
-            self.state.offered_encounters,
-            self.builds_store.builds,
-            self.gamedata,
-            max_slots=max_slots,
-            active_skills=active_skills,
-            day=self.state.day,
-            player=self._player_combatant(),
-        )
-        upgrade_advice = build_upgrade_advice(
-            self.state.hero,
-            owned,
-            self.builds_store.builds,
-            self.gamedata,
-            phase=self.state.phase,
-            current_encounter=self.state.current_encounter,
-            encounter_recommendations=encounter_recommendations,
-            max_slots=max_slots,
-            skills=active_skills,
-            slot_effects=self.state.slot_effects,
-        )
+        return {
+            "optimization": optimization,
+            "matched_builds": match_meta_builds(
+                hero, owned, builds, limit=8, gamedata=self.gamedata
+            ),
+            "recommendations": recommend_offers(
+                hero,
+                owned,
+                inp["offered_items"],
+                builds,
+                self.gamedata,
+                max_slots=max_slots,
+                skills=skills,
+                slot_effects=slot_effects,
+                baseline=baseline,
+            ),
+            "skill_recommendations": recommend_skills(
+                hero,
+                owned,
+                inp["offered_skills"],
+                builds,
+                self.gamedata,
+                max_slots=max_slots,
+                current_skills=skills,
+                slot_effects=slot_effects,
+                baseline=baseline,
+            ),
+        }
+
+    def _recommendations(self, inp: dict[str, Any]) -> dict[str, Any]:
+        """Aanbevelingen voor ``inp``, uit de cache als de invoer niet veranderd is."""
+        with self._recs_lock:
+            cached = self._recs
+            if cached is not None and cached[0] == inp["key"]:
+                return cached[1]
+            t0 = time.perf_counter()
+            set_language(inp["language"])
+            if self._core is None or self._core[0] != inp["core_key"]:
+                self._core = (inp["core_key"], self._compute_core(inp))
+            encounter_recommendations = recommend_encounters(
+                inp["hero"],
+                inp["owned"],
+                inp["offered_encounters"],
+                inp["builds"],
+                self.gamedata,
+                max_slots=inp["max_slots"],
+                active_skills=inp["skills"],
+                day=inp["day"],
+                player=inp["player"],
+            )
+            recs = {
+                **self._core[1],
+                "encounter_recommendations": encounter_recommendations,
+                "upgrade_advice": build_upgrade_advice(
+                    inp["hero"],
+                    inp["owned"],
+                    inp["builds"],
+                    self.gamedata,
+                    phase=inp["phase"],
+                    current_encounter=inp["current_encounter"],
+                    encounter_recommendations=encounter_recommendations,
+                    max_slots=inp["max_slots"],
+                    skills=inp["skills"],
+                    slot_effects=inp["slot_effects"],
+                ),
+            }
+            self._recs = (inp["key"], recs)
+            self.last_recompute_ms = (time.perf_counter() - t0) * 1000.0
+            return recs
+
+    def _empty_recommendations(self) -> dict[str, Any]:
+        """Plaatshouder zolang er nog niets berekend is (zelfde vorm)."""
+        return {
+            "optimization": optimize_placement(
+                [], self.gamedata, max_slots=self.state.effective_max_slots()
+            ),
+            "matched_builds": [],
+            "recommendations": [],
+            "skill_recommendations": [],
+            "encounter_recommendations": [],
+            "upgrade_advice": {"active": False, "recommendations": []},
+        }
+
+    def compute_payload(self) -> dict[str, Any]:
+        """Volledige, actuele payload (blokkeert tot de aanbevelingen berekend zijn)."""
+        return self._build_payload(self._recommendations(self._recommendation_inputs()))
+
+    async def full_payload(self) -> dict[str, Any]:
+        """Als ``compute_payload``, maar zonder de event loop te blokkeren."""
+        recs = await asyncio.to_thread(self._recommendations, self._recommendation_inputs())
+        return self._build_payload(recs)
+
+    def _build_payload(self, recs: dict[str, Any]) -> dict[str, Any]:
+        set_language(self.language)
         return {
             "language": self.language,
             "state": self.state.to_dict(),
-            "optimization": optimization,
-            "recommendations": recommendations,
-            "skill_recommendations": skill_recommendations,
-            "encounter_recommendations": encounter_recommendations,
-            "upgrade_advice": upgrade_advice,
-            "matched_builds": matched_builds,
+            "optimization": recs["optimization"],
+            "recommendations": recs["recommendations"],
+            "skill_recommendations": recs["skill_recommendations"],
+            "encounter_recommendations": recs["encounter_recommendations"],
+            "upgrade_advice": recs["upgrade_advice"],
+            "matched_builds": recs["matched_builds"],
             "combat": self.state.combat_summary(),
             "hover_scan_active": bool(self.hover_ctrl and self.hover_ctrl.active),
             "builds_meta": self.builds_store.meta_info(),
@@ -324,6 +434,7 @@ class AppContext:
             "broadcasts": n,
             "payload_ms": round(self.last_payload_ms, 1),
             "payload_bytes": self.last_payload_bytes,
+            "recompute_ms": round(self.last_recompute_ms, 1),
             "mono_state": mm.state if mm else "disabled",
             "mono_hooked": mm.hooked_count if mm else 0,
             "mono_live": bool(mm and mm.is_live()),
@@ -407,23 +518,48 @@ class AppContext:
             logger.debug("Auto-scan fout (%s): %s", kind, exc)
 
     async def broadcast_state(self) -> None:
+        """Fase 1: push meteen de verse state met de laatst bekende aanbevelingen.
+
+        Zijn die verouderd, dan rekent een achtergrondtaak ze opnieuw uit en volgt
+        er een tweede push (fase 2).
+        """
         if not self.ws_clients:
             return
-        t0 = time.perf_counter()
-        payload = await asyncio.to_thread(self.compute_payload)
-        self.last_payload_ms = (time.perf_counter() - t0) * 1000.0
-        # Eén keer serialiseren (zelfde formaat als WebSocket.send_json) i.p.v. per client.
-        text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
-        self.last_payload_bytes = len(text.encode("utf-8"))
-        self._broadcasts_since_sample += 1
-        dead: list[WebSocket] = []
-        for ws in list(self.ws_clients):
-            try:
-                await ws.send_text(text)
-            except Exception:
-                dead.append(ws)
-        for ws in dead:
-            self.ws_clients.discard(ws)
+        async with self._send_lock:
+            t0 = time.perf_counter()
+            inp = self._recommendation_inputs()
+            cached = self._recs
+            recs = cached[1] if cached else self._empty_recommendations()
+            payload = await asyncio.to_thread(self._build_payload, recs)
+            self.last_payload_ms = (time.perf_counter() - t0) * 1000.0
+            # Eén keer serialiseren (zelfde formaat als WebSocket.send_json) i.p.v. per client.
+            text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
+            self.last_payload_bytes = len(text.encode("utf-8"))
+            self._broadcasts_since_sample += 1
+            dead: list[WebSocket] = []
+            for ws in list(self.ws_clients):
+                try:
+                    await ws.send_text(text)
+                except Exception:
+                    dead.append(ws)
+            for ws in dead:
+                self.ws_clients.discard(ws)
+        if cached is None or cached[0] != inp["key"]:
+            self._start_refresh()
+
+    def _start_refresh(self) -> None:
+        # Hooguit één berekening tegelijk; de push erna ziet of de state alweer verder is.
+        if self._refresh_task is None or self._refresh_task.done():
+            self._refresh_task = asyncio.create_task(self._refresh_recommendations())
+
+    async def _refresh_recommendations(self) -> None:
+        try:
+            await asyncio.to_thread(self._recommendations, self._recommendation_inputs())
+        except Exception:  # noqa: BLE001 - niet opnieuw pushen, anders blijft dit herhalen
+            logger.exception("Kon aanbevelingen niet berekenen")
+            return
+        self._refresh_task = None
+        self.schedule_broadcast()
 
     async def trigger_screen_scan(self, auto: bool = False) -> list[dict[str, Any]]:
         owned_ids = set(self.state.owned_template_ids())
@@ -677,6 +813,8 @@ async def lifespan(app: FastAPI):
         ctx.hotkeys.stop()
     if ctx._broadcast_task and not ctx._broadcast_task.done():
         ctx._broadcast_task.cancel()
+    if ctx._refresh_task and not ctx._refresh_task.done():
+        ctx._refresh_task.cancel()
     for t in ctx._bg_tasks:
         t.cancel()
     ctx.ocr_worker.stop()
@@ -700,7 +838,7 @@ async def overlay_page() -> FileResponse:
 
 @app.get("/api/state")
 async def api_state() -> dict[str, Any]:
-    return get_ctx().compute_payload()
+    return await get_ctx().full_payload()
 
 
 @app.get("/api/version")
@@ -732,7 +870,7 @@ async def api_cards_search(
 @app.post("/api/scan")
 async def api_scan() -> dict[str, Any]:
     offers = await get_ctx().trigger_screen_scan()
-    return {"offers": offers, "payload": get_ctx().compute_payload()}
+    return {"offers": offers, "payload": await get_ctx().full_payload()}
 
 
 @app.post("/api/hover-scan/toggle")
@@ -837,7 +975,7 @@ async def api_set_auto_scan(body: AutoScanRequest) -> dict[str, Any]:
     c.settings["auto_scan_choices"] = c.auto_scan_choices
     save_settings(c.settings)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/settings/mono-capture")
@@ -855,7 +993,7 @@ async def api_set_mono_capture(body: MonoCaptureRequest) -> dict[str, Any]:
         else:
             await c.mono_manager.set_enabled(c.mono_capture_enabled)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/settings/language")
@@ -871,7 +1009,7 @@ async def api_set_language(body: LanguageRequest) -> dict[str, Any]:
     c.settings["language"] = lang
     save_settings(c.settings)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/control/shutdown")
@@ -910,7 +1048,7 @@ async def api_set_capture_target(body: CaptureTargetRequest) -> dict[str, Any]:
     c.settings["capture_target"] = target
     save_settings(c.settings)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/offers")
@@ -947,7 +1085,7 @@ async def api_add_offer(body: OfferAddRequest) -> dict[str, Any]:
             enchantment=body.enchantment or "",
         )
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.delete("/api/offers")
@@ -955,7 +1093,7 @@ async def api_clear_offers() -> dict[str, Any]:
     c = get_ctx()
     c.state.clear_offers()
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.delete("/api/offers/{template_id}")
@@ -963,7 +1101,7 @@ async def api_remove_offer(template_id: str) -> dict[str, Any]:
     c = get_ctx()
     c.state.remove_offer(template_id)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/offers/{template_id}/buy")
@@ -982,7 +1120,7 @@ async def api_buy_offer(template_id: str) -> dict[str, Any]:
     c.state.add_manual_item(template_id, section=section, enchantment=offer_ench)
     c.state.remove_offer(template_id)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/owned")
@@ -997,7 +1135,7 @@ async def api_add_owned(body: OwnedAddRequest) -> dict[str, Any]:
     if not item:
         raise HTTPException(status_code=404, detail=tr("error.item_not_found"))
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.patch("/api/owned/{instance_id}")
@@ -1011,7 +1149,7 @@ async def api_patch_owned(instance_id: str, body: OwnedPatchRequest) -> dict[str
     ):
         raise HTTPException(status_code=404, detail=tr("error.owned_item_not_found"))
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.delete("/api/owned/{instance_id}")
@@ -1019,7 +1157,7 @@ async def api_delete_owned(instance_id: str) -> dict[str, Any]:
     c = get_ctx()
     c.state.remove_owned_item(instance_id)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.get("/api/skills/search")
@@ -1043,7 +1181,7 @@ async def api_add_skill(body: SkillAddRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=tr("error.skill_not_found"))
     c.state.add_manual_skill(sk.id)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.delete("/api/skills/{skill_id}")
@@ -1051,7 +1189,7 @@ async def api_delete_skill(skill_id: str) -> dict[str, Any]:
     c = get_ctx()
     c.state.remove_skill(skill_id)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/offered-skills")
@@ -1068,7 +1206,7 @@ async def api_add_offered_skill(body: SkillAddRequest) -> dict[str, Any]:
         c.state.clear_offered_skills()
     c.state.add_offered_skill(sk.id, source="manual", confidence=100.0)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.delete("/api/offered-skills/{skill_id}")
@@ -1076,7 +1214,7 @@ async def api_remove_offered_skill(skill_id: str) -> dict[str, Any]:
     c = get_ctx()
     c.state.remove_offered_skill(skill_id)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/offered-skills/{skill_id}/pick")
@@ -1088,7 +1226,7 @@ async def api_pick_offered_skill(skill_id: str) -> dict[str, Any]:
     c.state.add_manual_skill(sk.id)
     c.state.remove_offered_skill(sk.id)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/offered-encounters")
@@ -1105,7 +1243,7 @@ async def api_add_offered_encounter(body: EncounterAddRequest) -> dict[str, Any]
         c.state.clear_offered_encounters()
     c.state.add_offered_encounter(enc.id, source="manual", confidence=100.0)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.delete("/api/offered-encounters/{encounter_id}")
@@ -1113,7 +1251,7 @@ async def api_remove_offered_encounter(encounter_id: str) -> dict[str, Any]:
     c = get_ctx()
     c.state.remove_offered_encounter(encounter_id)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/hero")
@@ -1121,7 +1259,7 @@ async def api_set_hero(body: HeroRequest) -> dict[str, Any]:
     c = get_ctx()
     c.state.hero = body.hero.strip()
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/load-prev-log")
@@ -1132,7 +1270,7 @@ async def api_load_prev_log() -> dict[str, Any]:
     assert c.log_watcher is not None
     c.log_watcher.load_file_snapshot(PLAYER_PREV_LOG, source="prev")
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/reset-run")
@@ -1141,13 +1279,13 @@ async def api_reset_run() -> dict[str, Any]:
     c.state.reset_run(source="manual", keep_hero=True)
     c.state.add_event(tr("event.manual_board_cleared"))
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/optimize-board")
 async def api_optimize_board() -> dict[str, Any]:
     c = get_ctx()
-    payload = c.compute_payload()
+    payload = await c.full_payload()
     await c.broadcast_state()
     return payload
 
@@ -1155,7 +1293,7 @@ async def api_optimize_board() -> dict[str, Any]:
 @app.post("/api/apply-optimization")
 async def api_apply_optimization() -> dict[str, Any]:
     c = get_ctx()
-    payload = c.compute_payload()
+    payload = await c.full_payload()
     opt = payload.get("optimization") or {}
     rec_board = opt.get("recommended_board") or []
     board_ids = [
@@ -1175,7 +1313,7 @@ async def api_apply_optimization() -> dict[str, Any]:
     ]
     c.state.apply_recommended_layout(board_ids, stash_ids, board_slots=board_slots)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/slot-effects")
@@ -1184,7 +1322,7 @@ async def api_set_slot_effect(body: SlotEffectRequest) -> dict[str, Any]:
     if not c.state.set_slot_effect(body.slot, body.effect):
         raise HTTPException(status_code=400, detail=tr("error.invalid_slot"))
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/stash-view")
@@ -1192,7 +1330,7 @@ async def api_stash_view(body: StashViewRequest) -> dict[str, Any]:
     c = get_ctx()
     c.state.stash_open = bool(body.open)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/sync-stash")
@@ -1208,7 +1346,7 @@ async def api_sync_stash() -> dict[str, Any]:
     else:
         c.state.add_event(tr("event.stash_sync_none"))
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/sync-board")
@@ -1219,7 +1357,7 @@ async def api_sync_board() -> dict[str, Any]:
     if not matches:
         c.state.add_event(tr("event.board_sync_none"))
         await c.broadcast_state()
-        return c.compute_payload()
+        return await c.full_payload()
 
     # Preserve existing instance IDs & tiers by template_id where owned
     pool_by_tid: dict[str, list[Any]] = {}
@@ -1269,7 +1407,7 @@ async def api_sync_board() -> dict[str, Any]:
         tr("event.board_synced", count=len(new_board), slots=c.state.effective_max_slots())
     )
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/board-size")
@@ -1278,7 +1416,7 @@ async def api_set_board_size(body: BoardSizeRequest) -> dict[str, Any]:
     val = body.max_slots if body.max_slots in (4, 6, 8, 10) else None
     c.state.set_manual_max_slots(val)
     await c.broadcast_state()
-    return c.compute_payload()
+    return await c.full_payload()
 
 
 @app.post("/api/builds/refresh")
@@ -1314,7 +1452,7 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     await ws.accept()
     c.ws_clients.add(ws)
     try:
-        await ws.send_json(c.compute_payload())
+        await c.broadcast_state()
         while True:
             await ws.receive_text()
     except WebSocketDisconnect:

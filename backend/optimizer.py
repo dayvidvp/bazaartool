@@ -1364,6 +1364,27 @@ def match_meta_builds(
     return ranked[:limit]
 
 
+def baseline_placement(
+    hero: str,
+    owned_items: list[OwnedItem],
+    builds: list[dict[str, Any]],
+    gamedata: GameData,
+    max_slots: int = MAX_BOARD_SLOTS,
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+) -> dict[str, Any]:
+    """Referentiebord voor ``recommend_offers``/``recommend_skills``: alleen builds van de hero."""
+    hero_lower = (hero or "").strip().lower()
+    return optimize_placement(
+        owned_items,
+        gamedata,
+        builds=[b for b in builds if not hero_lower or b.get("hero", "").lower() == hero_lower],
+        max_slots=max_slots,
+        skills=skills,
+        slot_effects=slot_effects,
+    )
+
+
 def recommend_offers(
     hero: str,
     owned_items: list[OwnedItem],
@@ -1373,6 +1394,7 @@ def recommend_offers(
     max_slots: int = MAX_BOARD_SLOTS,
     skills: list[SkillCard] | None = None,
     slot_effects: dict[int, str] | None = None,
+    baseline: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     if not offered_items:
         return []
@@ -1381,14 +1403,10 @@ def recommend_offers(
     hero_builds = [
         b for b in builds if not hero_clean or b.get("hero", "").lower() == hero_clean.lower()
     ]
-    baseline = optimize_placement(
-        owned_items,
-        gamedata,
-        builds=hero_builds,
-        max_slots=max_slots,
-        skills=skills,
-        slot_effects=slot_effects,
-    )
+    if baseline is None:
+        baseline = baseline_placement(
+            hero, owned_items, builds, gamedata, max_slots, skills, slot_effects
+        )
     base_score = baseline["score"]
     owned_ids = {o.template_id for o in owned_items}
 
@@ -1552,6 +1570,7 @@ def recommend_skills(
     max_slots: int = MAX_BOARD_SLOTS,
     current_skills: list[SkillCard] | None = None,
     slot_effects: dict[int, str] | None = None,
+    baseline: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     if not offered_skills:
         return []
@@ -1563,14 +1582,10 @@ def recommend_skills(
     cur_sks = list(current_skills or [])
     cur_skill_ids = {s.id for s in cur_sks}
 
-    baseline = optimize_placement(
-        owned_items,
-        gamedata,
-        builds=hero_builds,
-        max_slots=max_slots,
-        skills=cur_sks,
-        slot_effects=slot_effects,
-    )
+    if baseline is None:
+        baseline = baseline_placement(
+            hero, owned_items, builds, gamedata, max_slots, cur_sks, slot_effects
+        )
     base_score = baseline["score"]
     board_cards: list[tuple[CardItem, str]] = []
     for it in baseline.get("recommended_board") or []:
