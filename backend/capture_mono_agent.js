@@ -433,15 +433,23 @@ function logNullField(key, detail) {
     }
 }
 
+// HOME-193: numeric sentinel check. This runs for every isReadableAddress /
+// isReadablePointer call, and toString() allocated two strings per check.
+const _BAD_POINTER_VALUES = [
+    ptr('0xffffffffffffffff'),
+    ptr('0xcccccccccccccccc'),
+    ptr('0xcdcdcdcdcdcdcdcd'),
+    ptr('0xdddddddddddddddd'),
+    ptr('0xfeeefeeefeeefeee'),
+];
+
 function isKnownBadPointer(ptrValue) {
     try {
         if (!ptrValue || ptrValue.isNull()) return true;
-        const s = ptrValue.toString().toLowerCase();
-        return s === '0xffffffffffffffff' ||
-               s === '0xcccccccccccccccc' ||
-               s === '0xcdcdcdcdcdcdcdcd' ||
-               s === '0xdddddddddddddddd' ||
-               s === '0xfeeefeeefeeefeee';
+        for (let i = 0; i < _BAD_POINTER_VALUES.length; i++) {
+            if (ptrValue.equals(_BAD_POINTER_VALUES[i])) return true;
+        }
+        return false;
     } catch (e) {
         return true;
     }
