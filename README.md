@@ -158,6 +158,7 @@ Double-click **`Bazaar Helper.exe`** or `start.bat`, or run:
 - The overlay appears on top of the game. Drag it by its header, resize it from the bottom-right corner, and collapse it with `▾`. Its position and size are remembered.
 - The tabs show: **choices**, **current battle**, **10-slot board**, **meta builds** and **match statistics**.
 - Click `↗` to open the full dashboard (`http://127.0.0.1:8765`) in your browser, e.g. on a second monitor.
+- While the game is running, the overlay hides as soon as another window gets focus and returns when you switch back to the game.
 - Click `✕` to close the overlay and the backend.
 
 ### 2. Browser / 2nd screen only

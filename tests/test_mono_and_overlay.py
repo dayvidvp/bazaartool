@@ -290,6 +290,22 @@ class TestMonoAndOverlay(unittest.TestCase):
                 self.assertEqual(r_toggle.status_code, 200)
                 self.assertFalse(r_toggle.json()["system"]["mono_capture_enabled"])
 
+    def test_overlay_focus_tracker(self) -> None:
+        from backend.overlay import FocusTracker
+
+        names = {10: "thebazaar.exe", 20: "explorer.exe"}
+        tracker = FocusTracker(own_pid=1, exe_name_fn=lambda pid: names.get(pid, ""))
+
+        self.assertTrue(tracker.update(20))  # game not seen yet
+        self.assertTrue(tracker.update(10))  # game focused
+        self.assertFalse(tracker.update(20))  # alt-tab
+        self.assertFalse(tracker.update(0))  # focus in transit: unchanged
+        self.assertTrue(tracker.update(1))  # overlay itself focused
+        self.assertTrue(tracker.update(0))
+        self.assertFalse(tracker.update(20))
+        del names[10]  # game closed
+        self.assertTrue(tracker.update(20))
+
     def test_05_overlay_api_exposes_no_public_non_callable_attrs(self) -> None:
         from backend.overlay import OverlayApi
 

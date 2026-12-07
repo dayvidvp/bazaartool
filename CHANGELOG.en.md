@@ -6,6 +6,11 @@ versions follow [Semantic Versioning](https://semver.org/). The version itself
 lives in `backend/version.py`; the build number is the short git commit hash.
 The Dutch version is `CHANGELOG.md`.
 
+## [0.7.0] - 2026-12-07
+
+### Added
+- The overlay hides when The Bazaar is not the active window (e.g. after Alt+Tab) and returns when you switch back to the game, without taking focus away from it. While the game is not running, the overlay stays visible (HOME-191).
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

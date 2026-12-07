@@ -37,6 +37,9 @@ launcher and the overlay window share one taskbar button."""
 
 APP_ICON = Path(__file__).resolve().parent.parent / "assets" / "bazaar_helper.ico"
 
+GAME_EXE_NAMES = ("thebazaar.exe", "the bazaar.exe")
+FOCUS_POLL_S = 0.25
+
 
 def _set_app_user_model_id() -> None:
     if sys.platform != "win32":
@@ -57,19 +60,134 @@ def _clamp_collapsed_height(value: Any) -> int:
     return max(MIN_HEIGHT, min(MAX_COLLAPSED_HEIGHT, h))
 
 
+def _window_hwnd(win: Any) -> int:
+    """Native window handle of a PyWebView window, or 0 when unavailable."""
+    if win is None or sys.platform != "win32":
+        return 0
+    try:
+        from webview.platforms import winforms
+
+        uid = getattr(win, "uid", None)
+        form = winforms.BrowserView.instances.get(uid) if uid else None
+        if form is None or not hasattr(form, "Handle"):
+            return 0
+        return int(form.Handle.ToInt64())
+    except Exception:
+        return 0
+
+
+def _process_exe_name(pid: int) -> str:
+    """Lowercase exe name of a *running* process, or "" when gone/unreadable."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.GetExitCodeProcess.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ""
+    try:
+        code = wintypes.DWORD()
+        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)) or code.value != 259:
+            return ""  # 259 = STILL_ACTIVE
+        buf = ctypes.create_unicode_buffer(512)
+        size = wintypes.DWORD(len(buf))
+        if not kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            return ""
+        return os.path.basename(buf.value).lower()
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _foreground_pid() -> int:
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    hwnd = user32.GetForegroundWindow()
+    if not hwnd:
+        return 0
+    pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value
+
+
+def _show_without_focus(hwnd: int, visible: bool) -> None:
+    """Hide or show a window without activating it.
+
+    PyWebView's ``show()`` activates the window, which would steal focus from the
+    game right after the player switches back to it.
+    """
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32")
+    user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.ShowWindow(hwnd, 8 if visible else 0)  # SW_SHOWNA / SW_HIDE
+
+
+class FocusTracker:
+    """Decide whether the overlay should be visible, based on the foreground app.
+
+    Visible while the game or the overlay itself has focus. Also visible while
+    the game is not running (not focused yet, or closed): a hidden window has no
+    taskbar button, so the user could no longer reach or close the overlay.
+    """
+
+    def __init__(self, own_pid: int, exe_name_fn: Any = _process_exe_name) -> None:
+        self._own_pid = own_pid
+        self._exe_name = exe_name_fn
+        self._game_pid = 0
+        self.visible = True
+
+    def update(self, foreground_pid: int) -> bool:
+        if foreground_pid == self._own_pid:
+            self.visible = True
+        elif foreground_pid and self._exe_name(foreground_pid) in GAME_EXE_NAMES:
+            self._game_pid = foreground_pid
+            self.visible = True
+        elif not self._game_pid or self._exe_name(self._game_pid) not in GAME_EXE_NAMES:
+            self._game_pid = 0
+            self.visible = True
+        elif foreground_pid:  # 0 = focus is changing hands; keep current state
+            self.visible = False
+        return self.visible
+
+
+def _follow_game_focus(win: Any, stop: threading.Event) -> None:
+    tracker = FocusTracker(os.getpid())
+    applied = True
+    while not stop.wait(FOCUS_POLL_S):
+        try:
+            want = tracker.update(_foreground_pid())
+            if want != applied:
+                hwnd = _window_hwnd(win)
+                if hwnd:
+                    _show_without_focus(hwnd, want)
+                    applied = want
+        except Exception:
+            pass
+
+
 def _set_window_opacity(win: Any, opacity: float) -> bool:
     """Apply native Win32 layered-window alpha transparency to a PyWebView window."""
     if win is None or sys.platform != "win32":
         return False
     try:
         import ctypes
-        from webview.platforms import winforms
 
-        uid = getattr(win, "uid", None)
-        form = winforms.BrowserView.instances.get(uid) if uid else None
-        if form is None or not hasattr(form, "Handle"):
-            return False
-        hwnd = int(form.Handle.ToInt64())
+        hwnd = _window_hwnd(win)
         if not hwnd:
             return False
 
@@ -476,9 +594,19 @@ def launch_overlay(
             _set_window_opacity(window, COLLAPSED_OPACITY)
 
         window.events.shown += _on_shown
+    focus_stop = threading.Event()
+    if sys.platform == "win32" and hasattr(window, "events") and hasattr(window.events, "shown"):
+        # Start only once the form exists, so its handle is never created off-thread.
+        def _start_focus_follow() -> None:
+            threading.Thread(
+                target=_follow_game_focus, args=(window, focus_stop), daemon=True
+            ).start()
+
+        window.events.shown += _start_focus_follow
     try:
         webview.start(debug=False, icon=str(APP_ICON) if APP_ICON.is_file() else None)
     finally:
+        focus_stop.set()
         _shutdown()
     return 0
 
