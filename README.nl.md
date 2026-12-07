@@ -21,6 +21,7 @@ Dubbelklik op `start.bat` of start handmatig:
 ```
 
 - De always-on-top overlay verschijnt direct over het spel en is versleepbaar, inklapbaar (`▾`) en aanpasbaar qua formaat.
+- Zolang het spel draait, verbergt de overlay zich zodra een ander venster de focus krijgt; hij komt terug als je naar het spel terugkeert.
 - Klik op `↗` in de overlay-header om op elk moment het volledige 2e-scherm dashboard (`http://127.0.0.1:8765`) te openen.
 
 ### 2. Alleen Browser / 2e Scherm

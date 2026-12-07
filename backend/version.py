@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 UNKNOWN_BUILD = "onbekend"

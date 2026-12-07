@@ -6,6 +6,11 @@ versies volgen [Semantic Versioning](https://semver.org/lang/nl/). De versie zel
 staat in `backend/version.py`; het buildnummer is de korte git-commit-hash.
 De Engelse versie staat in `CHANGELOG.en.md`.
 
+## [0.7.0] - 2026-12-07
+
+### Toegevoegd
+- De overlay verbergt zich wanneer The Bazaar niet het actieve venster is (bv. na Alt+Tab) en komt terug zodra je naar het spel terugkeert, zonder de focus van het spel af te nemen. Draait het spel niet, dan blijft de overlay zichtbaar (HOME-191).
+
 ## [0.6.0] - 2026-12-06
 
 ### Toegevoegd
