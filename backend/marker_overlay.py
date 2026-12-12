@@ -21,7 +21,7 @@ from .overlay import GAME_EXE_NAMES, _foreground_pid, _process_exe_name
 
 POLL_MS = 400
 TRANSPARENT = "#010203"
-COLORS = {"best": "#3fe07a", "skip": "#9aa4b2"}
+COLORS = {"best": "#3fe07a", "skip": "#9aa4b2", "stash": "#ffb347"}
 PANEL = "#0d1117"
 
 
@@ -79,7 +79,24 @@ def draw(canvas: Any, marks: dict[str, Any], width: int, height: int) -> None:
         color = COLORS.get(frame.get("tone"), COLORS["best"])
         x1, y1, x2, y2 = mark_rect(frame, width, height)
         canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=max(4, height // 240))
-        label((x1 + x2) / 2, y1 - height // 90, f"★ {frame['text']}", color, "s")
+        if frame.get("inside"):
+            label((x1 + x2) / 2, y2 - height // 45, frame["text"], color, "s")
+        else:
+            label((x1 + x2) / 2, y1 - height // 90, f"★ {frame['text']}", color, "s")
+
+    plan = marks.get("plan")
+    if plan:
+        small = ("Segoe UI", -max(11, height // 100), "bold")
+        for item in plan["items"]:
+            color = COLORS[item["tone"]]
+            x1, y1, x2, y2 = mark_rect(item, width, height)
+            canvas.create_rectangle(x1 + 2, y1, x2 - 2, y2, fill=PANEL, outline=color, width=2)
+            canvas.create_text(
+                (x1 + x2) / 2, (y1 + y2) / 2, text=item["text"], fill=color, font=small,
+                width=x2 - x1 - 8, justify="center",
+            )
+        x1, y1, _, y2 = mark_rect({"row": "plan", "socket": 0, "slots": 1}, width, height)
+        label(x1 - 16, (y1 + y2) / 2, plan["title"], COLORS["best"], "e")
 
     y = height * 0.012
     for line in marks.get("banner", []):
@@ -114,7 +131,7 @@ def run(host: str, port: int) -> int:
         try:
             rect = _game_client_rect()
             marks = _fetch(url) if rect else None
-            if not marks or not (marks.get("frames") or marks.get("banner")):
+            if not marks or not (marks.get("frames") or marks.get("banner") or marks.get("plan")):
                 if shown[0] is not None:
                     root.withdraw()
                     shown[0] = None

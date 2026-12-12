@@ -6,6 +6,11 @@ versies volgen [Semantic Versioning](https://semver.org/lang/nl/). De versie zel
 staat in `backend/version.py`; het buildnummer is de korte git-commit-hash.
 De Engelse versie staat in `CHANGELOG.en.md`.
 
+## [0.9.0] - 2026-12-12
+
+### Toegevoegd
+- Het beste bord nu ook op het spel zelf: een strook onder je bord toont op hetzelfde raster waar elk item hoort (blijft, van welke plek, of uit de stash), en items die weg moeten krijgen een kader «NAAR STASH». De strook verdwijnt tijdens gevechten en zodra je bord klopt; aan/uit met 🎯 (HOME-196).
+
 ## [0.8.0] - 2026-12-12
 
 ### Toegevoegd

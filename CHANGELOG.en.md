@@ -6,6 +6,11 @@ versions follow [Semantic Versioning](https://semver.org/). The version itself
 lives in `backend/version.py`; the build number is the short git commit hash.
 The Dutch version is `CHANGELOG.md`.
 
+## [0.9.0] - 2026-12-12
+
+### Added
+- The best board is now shown on the game itself: a strip below your board shows on the same grid where each item belongs (stays, from which slot, or from the stash), and items that should leave get a “TO STASH” frame. The strip is hidden during combat and once your board matches; toggle with 🎯 (HOME-196).
+
 ## [0.8.0] - 2026-12-12
 
 ### Added
