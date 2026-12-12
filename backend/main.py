@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from .best_choice import best_marks
 from .builds_store import BuildsStore
 from .combat_sim import CombatantSpec, from_run_state
 from .config import (
@@ -164,6 +165,7 @@ class AppContext:
         self.hotkeys: HotkeyListener | None = None
         self.auto_scan_choices: bool = bool(self.settings.get("auto_scan_choices", True))
         self.mono_capture_enabled: bool = bool(self.settings.get("mono_capture_enabled", True))
+        self.markers_enabled: bool = bool(self.settings.get("markers_enabled", True))
         self.language: str = set_language(self.settings.get("language"))
         self._last_choice_seq: int = 0
         self._auto_scan_task: asyncio.Task[Any] | None = None
@@ -404,6 +406,7 @@ class AppContext:
                 "capture_target": self.scanner.capture_target,
                 "auto_scan_choices": self.auto_scan_choices,
                 "mono_capture_enabled": self.mono_capture_enabled,
+                "markers_enabled": self.markers_enabled,
                 "language": self.language,
                 "mono": (
                     self.mono_manager.get_status()
@@ -1002,6 +1005,27 @@ async def api_set_mono_capture(body: MonoCaptureRequest) -> dict[str, Any]:
             await c.mono_manager.set_enabled(c.mono_capture_enabled)
     await c.broadcast_state()
     return await c.full_payload()
+
+
+@app.post("/api/settings/markers")
+async def api_set_markers(body: AutoScanRequest) -> dict[str, Any]:
+    c = get_ctx()
+    c.markers_enabled = bool(body.enabled)
+    c.settings["markers_enabled"] = c.markers_enabled
+    save_settings(c.settings)
+    await c.broadcast_state()
+    return await c.full_payload()
+
+
+@app.get("/api/best")
+async def api_best() -> dict[str, Any]:
+    """Markeringen voor de spellaag, op basis van de laatst berekende aanbevelingen."""
+    c = get_ctx()
+    cached = c._recs
+    if not c.markers_enabled or cached is None:
+        return {"frames": [], "banner": []}
+    set_language(c.language)
+    return best_marks(c.state.to_dict(), cached[1])
 
 
 @app.post("/api/settings/language")

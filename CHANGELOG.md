@@ -6,6 +6,11 @@ versies volgen [Semantic Versioning](https://semver.org/lang/nl/). De versie zel
 staat in `backend/version.py`; het buildnummer is de korte git-commit-hash.
 De Engelse versie staat in `CHANGELOG.en.md`.
 
+## [0.8.0] - 2026-12-12
+
+### Toegevoegd
+- Markeringen over het spel zelf: een kader om het beste item in de winkel en om het beste upgrade-doelwit op je bord, en bovenaan de beste skill, tegenstander of keuze. Klikken gaan door naar het spel; aan/uit met 🎯 in de overlay (HOME-195).
+
 ## [0.7.0] - 2026-12-07
 
 ### Toegevoegd

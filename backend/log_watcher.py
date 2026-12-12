@@ -1241,6 +1241,7 @@ class RunState:
                             "tier": raw_tier if raw_tier in _VALID_TIERS else card.starting_tier,
                             "source": "mono",
                             "confidence": 100.0,
+                            "socket": c["socket"] if isinstance(c.get("socket"), int) else None,
                         }
                     )
                 elif sk is not None:

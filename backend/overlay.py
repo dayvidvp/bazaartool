@@ -565,6 +565,22 @@ def _start_backend_subprocess(host: str, port: int) -> subprocess.Popen[Any]:
             log_target.close()
 
 
+def _start_marker_subprocess(host: str, port: int) -> subprocess.Popen[Any] | None:
+    """De doorklikbare markeringen over het spel (HOME-195)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        return subprocess.Popen(
+            [_resolve_backend_python(), "-m", "backend.marker_overlay", "--host", host, "--port", str(port)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except OSError:
+        return None
+
+
 def _stop_backend_subprocess(proc: subprocess.Popen[Any] | None, host: str, port: int) -> None:
     if proc is None:
         return
@@ -697,10 +713,13 @@ def launch_overlay(
             ).start()
 
         window.events.shown += _start_focus_follow
+    marker_proc = _start_marker_subprocess(host, port)
     try:
         webview.start(debug=False, icon=str(APP_ICON) if APP_ICON.is_file() else None)
     finally:
         focus_stop.set()
+        if marker_proc is not None:
+            marker_proc.kill()  # alleen vensters, geen spel-hooks: hard stoppen mag
         _shutdown()
     return 0
 

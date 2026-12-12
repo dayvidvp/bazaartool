@@ -206,6 +206,9 @@
   function renderHeader(data) {
     const st = data.state || {};
     const sys = data.system || {};
+    const markersBtn = $("btn-markers");
+    markersBtn.classList.toggle("active", Boolean(sys.markers_enabled));
+    markersBtn.setAttribute("aria-pressed", sys.markers_enabled ? "true" : "false");
     const mono = sys.mono || {};
 
     $("hero-name").textContent = st.hero ? st.hero : t("common.no_hero");
@@ -1672,6 +1675,15 @@
     $("btn-scan").addEventListener("click", () =>
       api("/api/scan", { method: "POST" })
         .then((r) => r.payload && renderAll(r.payload))
+        .catch(console.error)
+    );
+
+    $("btn-markers").addEventListener("click", () =>
+      api("/api/settings/markers", {
+        method: "POST",
+        body: JSON.stringify({ enabled: !latestData?.system?.markers_enabled }),
+      })
+        .then((payload) => renderAll(payload))
         .catch(console.error)
     );
 
