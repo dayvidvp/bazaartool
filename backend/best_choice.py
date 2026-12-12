@@ -4,6 +4,9 @@ Posities volgen het 10-slots raster van het spel. Winkel en bord delen dat raste
 de maten zijn fracties van de spelhoogte en horizontaal gecentreerd. Kaarten
 zonder bekende socket (OCR/handmatig) en skills/encounters krijgen geen kader
 maar een regel in de banner: hun plek op het scherm is niet bekend.
+
+Het beste bord (HOME-196) verschijnt als strook onder de bordrij, op hetzelfde
+raster: elk vak staat recht onder de plek waar dat item hoort.
 """
 
 from __future__ import annotations
@@ -13,8 +16,17 @@ from typing import Any
 from .i18n import tr
 
 SLOT_W = 0.0979
-ROW_Y = {"shop": (0.308, 0.500), "board": (0.517, 0.712)}
+# "plan" valt over de levensbalk; tijdens een gevecht blijft de strook daarom weg.
+ROW_Y = {"shop": (0.308, 0.500), "board": (0.517, 0.712), "plan": (0.718, 0.778)}
 _COMBAT_TYPES = ("CombatEncounter", "PvpEncounter")
+_NO_PLAN_PHASES = (
+    "StartRunAppState",
+    "CombatState",
+    "PVPCombatState",
+    "ReplayState",
+    "EndRunDefeatState",
+    "EndRunVictoryState",
+)
 
 
 def mark_rect(mark: dict[str, Any], width: int, height: int) -> tuple[int, int, int, int]:
@@ -47,7 +59,46 @@ def _line(key: str, rec: dict[str, Any]) -> dict[str, str]:
     return {"text": text, "tone": _tone(rec)}
 
 
-def best_marks(state: dict[str, Any], recs: dict[str, Any]) -> dict[str, list]:
+def _board_plan(state: dict[str, Any], opt: dict[str, Any]) -> tuple[dict | None, list]:
+    """Doelindeling van het bord, plus kaders om items die naar de stash moeten."""
+    target = opt.get("recommended_board") or []
+    if not target or (opt.get("score_delta") or 0) <= 0 or state.get("phase") in _NO_PLAN_PHASES:
+        return None, []
+    board = {o.get("instance_id"): o for o in state.get("board") or []}
+    stash = {o.get("instance_id") for o in state.get("stash") or []}
+    # Cache kan achterlopen: een plan met verkochte items tonen we niet.
+    if any(t.get("instance_id") not in board and t.get("instance_id") not in stash for t in target):
+        return None, []
+
+    items: list[dict[str, Any]] = []
+    for t in target:
+        current = board.get(t.get("instance_id"))
+        if current is None:
+            tone, note = "stash", tr("marks.from_stash")
+        elif current["socket"] != t["slot_start"]:
+            tone, note = "best", tr("marks.from_slot", slot=current["socket"] + 1)
+        else:
+            tone, note = "skip", tr("marks.stays")
+        items.append(
+            {"row": "plan", "socket": t["slot_start"], "slots": t.get("slots") or 1,
+             "text": f"{t.get('title', '')}\n{note}", "tone": tone}
+        )
+
+    kept = {t.get("instance_id") for t in target}
+    leaving = [
+        {"row": "board", "socket": o["socket"], "slots": o.get("slots") or 1,
+         "text": tr("marks.to_stash"), "tone": "stash", "inside": True}
+        for iid, o in board.items()
+        if iid not in kept
+    ]
+    # Vergeleken met de actuele state: zodra het bord klopt verdwijnt de strook.
+    if not leaving and all(item["tone"] == "skip" for item in items):
+        return None, []
+    title = tr("marks.plan_title", delta=f"{opt['score_delta']:g}")
+    return {"title": title, "items": items}, leaving
+
+
+def best_marks(state: dict[str, Any], recs: dict[str, Any]) -> dict[str, Any]:
     """Kaders (met positie) en bannerregels voor de huidige state."""
     frames: list[dict[str, Any]] = []
     banner: list[dict[str, str]] = []
@@ -93,4 +144,9 @@ def best_marks(state: dict[str, Any], recs: dict[str, Any]) -> dict[str, list]:
         elif top.get("title"):
             banner.append(_line("marks.target_line", top))
 
-    return {"frames": frames, "banner": banner}
+    marks: dict[str, Any] = {"frames": frames, "banner": banner}
+    plan, leaving = _board_plan(state, recs.get("optimization") or {})
+    if plan:
+        marks["plan"] = plan
+        frames.extend(leaving)
+    return marks

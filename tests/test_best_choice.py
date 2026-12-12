@@ -62,6 +62,29 @@ class TestBestChoice(unittest.TestCase):
             best_marks({}, {"recommendations": SHOP_RECS}), {"frames": [], "banner": []}
         )
 
+    def test_board_plan_moves_stash_swaps_and_hides_when_done(self) -> None:
+        def owned(iid: str, socket: int) -> dict:
+            return {"instance_id": iid, "socket": socket, "slots": 1}
+
+        def planned(iid: str, start: int) -> dict:
+            return {"instance_id": iid, "slot_start": start, "slots": 1, "title": iid}
+
+        state = {"board": [owned("a", 0), owned("b", 1), owned("out", 2)], "stash": [owned("new", 0)]}
+        opt = {"score_delta": 4.5, "recommended_board": [planned("a", 0), planned("new", 1), planned("b", 2)]}
+        marks = best_marks(state, {"optimization": opt})
+        self.assertEqual(marks["plan"]["title"], "BESTE BORD +4.5")
+        self.assertEqual(
+            [item["text"] for item in marks["plan"]["items"]],
+            ["a\nblijft", "new\nuit stash", "b\nvan plek 2"],
+        )
+        self.assertEqual([(f["socket"], f["text"]) for f in marks["frames"]], [(2, "NAAR STASH")])
+
+        done = {"board": [owned("a", 0), owned("new", 1), owned("b", 2)]}
+        sold = {"board": [owned("a", 0)]}
+        fighting = {**state, "phase": "CombatState"}
+        for other in (done, sold, fighting):
+            self.assertNotIn("plan", best_marks(other, {"optimization": opt}))
+
     def test_mark_rect_matches_measured_layout_1440p(self) -> None:
         # Gemeten op een 2560x1440-capture: socket 3 in de winkel begint op x≈1003.
         x1, y1, x2, y2 = mark_rect({"row": "shop", "socket": 3, "slots": 1}, 2560, 1440)
