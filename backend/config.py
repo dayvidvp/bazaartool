@@ -107,6 +107,7 @@ def load_settings() -> dict[str, Any]:
         "overlay_geometry": {"x": 24, "y": 24, "width": 410, "height": 740},
         "overlay_collapsed": False,
         "overlay_autosize": True,
+        "markers_enabled": True,
     }
     if not SETTINGS_FILE.exists():
         return defaults

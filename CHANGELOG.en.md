@@ -6,6 +6,11 @@ versions follow [Semantic Versioning](https://semver.org/). The version itself
 lives in `backend/version.py`; the build number is the short git commit hash.
 The Dutch version is `CHANGELOG.md`.
 
+## [0.8.0] - 2026-12-12
+
+### Added
+- Markers on the game itself: a frame around the best shop item and the best upgrade target on your board, and the best skill, opponent or choice at the top. Clicks pass through to the game; toggle with 🎯 in the overlay (HOME-195).
+
 ## [0.7.0] - 2026-12-07
 
 ### Added
