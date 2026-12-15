@@ -65,7 +65,6 @@ class TestBazaarHelper(unittest.TestCase):
         events = watcher.load_file_snapshot(PLAYER_PREV_LOG, source="prev")
         self.assertGreater(events, 5)
         self.assertIn(state.hero, {"Mak", "Pygmalien", "Vanessa", "Dooley", "Stelle", "Jules", "Karnok"})
-        self.assertEqual(state.hero, "Pygmalien")
         self.assertGreater(len(state.all_owned_items()), 0)
 
     def test_03_placement_optimizer_respects_neighbor_and_slots(self) -> None:

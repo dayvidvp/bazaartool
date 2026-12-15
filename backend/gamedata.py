@@ -348,6 +348,7 @@ class SkillCard:
     hidden_tags: list[str] = field(default_factory=list)
     starting_tier: str = "Bronze"
     tooltips: list[str] = field(default_factory=list)
+    tier_attributes: dict[str, dict[str, Any]] = field(default_factory=dict)
     positional_rules: list[PositionalRule] = field(default_factory=list)
     section_rules: list[SkillSectionRule] = field(default_factory=list)
     is_playable: bool = True
@@ -611,14 +612,17 @@ class GameData:
     def _parse_skill(self, cid: str, title: str, raw: dict[str, Any]) -> SkillCard:
         starting_tier = raw.get("StartingTier") or "Bronze"
         tiers_raw = raw.get("Tiers") or {}
+        merged_tiers: dict[str, dict[str, Any]] = {}
         running_attrs: dict[str, Any] = {}
         for tier in TIER_ORDER:
             if tier in tiers_raw:
                 t_attrs = (tiers_raw[tier] or {}).get("Attributes") or {}
                 running_attrs = {**running_attrs, **t_attrs}
-                if tier == starting_tier:
-                    break
-        tooltips = self._resolve_tooltips(raw, running_attrs)
+                merged_tiers[tier] = dict(running_attrs)
+        starting_attrs = merged_tiers.get(starting_tier) or (
+            next(iter(merged_tiers.values()), {})
+        )
+        tooltips = self._resolve_tooltips(raw, starting_attrs)
 
         pos_rules: list[PositionalRule] = []
         sec_rules: list[SkillSectionRule] = []
@@ -717,6 +721,7 @@ class GameData:
             hidden_tags=list(raw.get("HiddenTags") or []),
             starting_tier=starting_tier,
             tooltips=tooltips,
+            tier_attributes=merged_tiers,
             positional_rules=pos_rules,
             section_rules=sec_rules,
             is_playable=is_playable,
