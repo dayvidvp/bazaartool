@@ -44,6 +44,7 @@ from .mono_manager import MonoCaptureManager, is_frida_available, status_label
 from .ocr_scanner import HoverScanController, OcrScanner, OcrWorker, list_monitors
 from .optimizer import (
     baseline_placement,
+    build_purchase_plan,
     build_upgrade_advice,
     match_meta_builds,
     optimization_state_key,
@@ -219,6 +220,8 @@ class AppContext:
             "offered_skills": [dict(o) for o in st.offered_skills],
             "offered_encounters": [dict(o) for o in st.offered_encounters],
             "day": st.day,
+            "gold": st.gold,
+            "health": st.health_max or st.health,
             "phase": st.phase,
             "current_encounter": dict(st.current_encounter) if st.current_encounter else None,
             "player": self._player_combatant(),
@@ -235,6 +238,8 @@ class AppContext:
                 inp["offered_items"],
                 inp["offered_skills"],
                 (id(builds), len(builds), self.builds_store.fetched_at),
+                inp["day"],
+                inp["health"],
             )
         )
         inp["key"] = repr(
@@ -245,6 +250,7 @@ class AppContext:
                 inp["phase"],
                 inp["current_encounter"],
                 inp["player"],
+                inp["gold"],
             )
         )
         return inp
@@ -268,6 +274,9 @@ class AppContext:
             skills=skills,
             slot_effects=slot_effects,
             previous_proposal=prev_proposal,
+            day=inp["day"],
+            health=inp["health"],
+            hero=hero,
         )
         self._last_optimization = (
             opt_key,
@@ -279,7 +288,15 @@ class AppContext:
         )
         baseline = (
             baseline_placement(
-                hero, owned, builds, self.gamedata, max_slots, skills, slot_effects
+                hero,
+                owned,
+                builds,
+                self.gamedata,
+                max_slots,
+                skills,
+                slot_effects,
+                day=inp["day"],
+                health=inp["health"],
             )
             if inp["offered_items"] or inp["offered_skills"]
             else None
@@ -299,6 +316,8 @@ class AppContext:
                 skills=skills,
                 slot_effects=slot_effects,
                 baseline=baseline,
+                day=inp["day"],
+                health=inp["health"],
             ),
             "skill_recommendations": recommend_skills(
                 hero,
@@ -310,7 +329,10 @@ class AppContext:
                 current_skills=skills,
                 slot_effects=slot_effects,
                 baseline=baseline,
+                day=inp["day"],
+                health=inp["health"],
             ),
+            "_baseline": baseline,
         }
 
     def _recommendations(self, inp: dict[str, Any]) -> dict[str, Any]:
@@ -323,6 +345,7 @@ class AppContext:
             set_language(inp["language"])
             if self._core is None or self._core[0] != inp["core_key"]:
                 self._core = (inp["core_key"], self._compute_core(inp))
+            core = self._core[1]
             encounter_recommendations = recommend_encounters(
                 inp["hero"],
                 inp["owned"],
@@ -334,8 +357,23 @@ class AppContext:
                 day=inp["day"],
                 player=inp["player"],
             )
+            purchase_plan = build_purchase_plan(
+                inp["hero"],
+                inp["owned"],
+                inp["offered_items"],
+                inp["builds"],
+                self.gamedata,
+                max_slots=inp["max_slots"],
+                skills=inp["skills"],
+                slot_effects=inp["slot_effects"],
+                baseline=core.get("_baseline"),
+                recommendations=core.get("recommendations") or [],
+                day=inp["day"],
+                gold=inp["gold"],
+                health=inp["health"],
+            )
             recs = {
-                **self._core[1],
+                **{k: v for k, v in core.items() if not k.startswith("_")},
                 "encounter_recommendations": encounter_recommendations,
                 "upgrade_advice": build_upgrade_advice(
                     inp["hero"],
@@ -349,6 +387,7 @@ class AppContext:
                     skills=inp["skills"],
                     slot_effects=inp["slot_effects"],
                 ),
+                "purchase_plan": purchase_plan,
             }
             self._recs = (inp["key"], recs)
             self.last_recompute_ms = (time.perf_counter() - t0) * 1000.0
@@ -365,6 +404,16 @@ class AppContext:
             "skill_recommendations": [],
             "encounter_recommendations": [],
             "upgrade_advice": {"active": False, "recommendations": []},
+            "purchase_plan": {
+                "gold": None,
+                "steps": [],
+                "total_cost": 0,
+                "total_win_chance_delta": None,
+                "final_win_chance": None,
+                "sim_coverage": None,
+                "basis": "sim",
+                "reasons": [],
+            },
         }
 
     def compute_payload(self) -> dict[str, Any]:
@@ -385,6 +434,7 @@ class AppContext:
             "recommendations": recs["recommendations"],
             "skill_recommendations": recs["skill_recommendations"],
             "encounter_recommendations": recs["encounter_recommendations"],
+            "purchase_plan": recs.get("purchase_plan", {}),
             "upgrade_advice": recs["upgrade_advice"],
             "matched_builds": recs["matched_builds"],
             "combat": self.state.combat_summary(),
