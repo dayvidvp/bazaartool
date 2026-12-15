@@ -13,7 +13,7 @@ Everything runs on your own machine. The only network call is fetching public me
 
 ![Dashboard with the choice advisor and the recommended board](docs/screenshots/dashboard.png)
 
-> **Note:** Bazaar Helper is an unofficial fan project and is not affiliated with or endorsed by Tempo Storm. Item names and card art shown in the screenshots belong to their respective owners.
+> **Note:** Bazaar Helper is an unofficial fan project and is not affiliated with or endorsed by Tempo Storm. Item names and card art shown in the screenshots belong to their respective owners. Computing or simulating combat outcomes may conflict with the publisher's mod policy — **use at your own risk**.
 
 ---
 
@@ -46,20 +46,40 @@ Bazaar Helper reads the state of your run from three sources and uses the best o
 
 You can also add or remove items, skills and offers by hand at any time via the search boxes.
 
-### Choice advisor
+### Numbered step-by-step plan
 
-For every shop, skill choice or encounter, each option gets a score from 0 to 100, a verdict (*Best pick*, *Situational*, …) and the reasons behind it:
+For every shop, event, path choice or pedestal, Bazaar Helper combines all recommendations into a single **numbered step-by-step action plan** in plain sentences, shown in both the overlay and the dashboard (with expected win-chance delta where available). Instead of piecing together separate panels, you see the exact sequence of actions — what to sell, what to buy, whether to reroll, which item to enchant, which event option to pick, and how to rearrange your board.
 
-- is it an **upgrade** of an item you already own?
-- how much does it add to your **board synergy**?
-- does it fit a **meta build** you are already working towards?
-- will it go on the board or only to the stash?
+### On-screen markers & best-board strip
 
-Click **Preview on board** to see what your board would look like after buying it.
+A lightweight, click-through overlay layer draws recommendations directly on top of the game window (toggle with `🎯` in the overlay; it never steals focus and hides when the game is not active):
+
+- **Choice markers:** highlights the best item in the shop and the best upgrade target on your board, with a compact top banner for the best skill, opponent or choice.
+- **Best-board strip:** a strip directly beneath your board aligned to your unlocked slot grid (4 / 6 / 8 / 10 slots) shows where each item belongs (*stays*, *from slot N*, or *from stash*), while items that should leave the board get a **TO STASH** frame. The strip hides automatically during combat and as soon as your board already matches.
+
+### Combat simulator & board win chance
+
+Bazaar Helper includes an event-driven **Monte Carlo combat simulator** driven by the structured `Abilities` and `Auras` trees in `GameData.db` (with tooltip text parsing only as a fallback):
+
+- **High effect coverage:** simulates ~92% of combat items, ~93% of skills and ~76% of monsters — including cooldowns, burn, poison, shield, heal/regen, haste/slow/freeze, crit, multicast, ammo, lifesteal, self-destroying items (bombs), Rage/Enraged, Flying, Heat/Chilled and sandstorm.
+- **Honest warnings:** nothing is silently ignored. Whenever one or more effects are not simulated, the UI warns you that the win chance is a lower bound or has low simulation coverage.
+- **Win chance against the day's opponents:** evaluates your board's weighted win chance (with Wilson confidence interval and spread) against representative opponents for the current day using fixed seeds and caching.
+- **Calibration against real fights:** real fights recorded during your runs can be collected into `data/combat_fights.json` and compared against simulator predictions (Brier score, calibration buckets, fight duration, ending HP and items/skills with the largest discrepancies).
+
+### Choice advisor, purchase plan & shop advice
+
+For every shop, skill choice or encounter, each option gets a score from 0 to 100, a verdict (*Best pick*, *Situational*, …), simulated **win chance & delta** (with low-coverage hints when applicable) and the reasons behind it:
+
+- **Simulation-backed shop picks & purchase plan:** shop offers are ranked by simulated win-chance gain (falling back to heuristics when simulation coverage is low or the time budget is reached), and a **purchase plan** picks the best combination of buys within your gold budget.
+- **Phase- and economy-aware advice:** weighs tempo and income early in the run and scaling/endgame power later, values income items within your gold budget, scales down meta-build bonuses when your board diverges or a build is unreachable, and warns after day 6 if your fastest item fires later than 5 s.
+- **Reroll, sell & enchantment advice:** estimates whether rerolling a shop is worth the cost given your remaining gold, ranks which items to sell (board contribution, gold needed for purchases, on-sell bonuses), and shows which board or stash item gains the most from an enchantment.
+- **Event & path choices in a single currency:** converts different outcomes (gold, income, max HP, XP, item buffs and random or specific items) into **win-chance points** (percentage points of simulated win chance) so mixed options can be compared directly, with explicit assumptions shown.
+
+Click **Preview on board** to see what your board would look like after buying an item.
 
 ### 10-slot board optimizer
 
-The optimizer finds the best order for your board, using the **positional rules** from the game data (`Neighbor`, `LeftCard`, `RightCard`, `LeftMostCard`, …) plus haste/slow/charge/crit interactions. It also looks at your stash and suggests **stash ↔ board swaps**. Every suggestion comes with a plain-language explanation ("Put Meat left of Unibou (Multicast buff)").
+The optimizer finds the best order for your board, combining the **positional rules** from the game data (`Neighbor`, `LeftCard`, `RightCard`, `LeftMostCard`, …) and haste/slow/charge/crit interactions with **simulated win-chance re-ranking** of the top candidate orders. It also looks at your stash and suggests **stash ↔ board swaps**. Every suggestion comes with a plain-language explanation ("Put Meat left of Unibou (Multicast buff)") and the expected win-chance delta.
 
 ### Online meta builds
 
@@ -157,7 +177,7 @@ Double-click **`Bazaar Helper.exe`** or `start.bat`, or run:
 .\.venv\Scripts\python.exe -m backend.overlay
 ```
 
-- The overlay appears on top of the game. Drag it by its header, resize it from the bottom-right corner, and collapse it with `▾`. Its position and size are remembered.
+- The overlay appears on top of the game. Drag it by its header, resize it from the bottom-right corner, collapse it with `▾`, and toggle on-screen game markers with `🎯`. Its position and size are remembered.
 - The tabs show: **choices**, **current battle**, **10-slot board**, **meta builds** and **match statistics**.
 - Click `↗` to open the full dashboard (`http://127.0.0.1:8765`) in your browser, e.g. on a second monitor.
 - While the game is running, the overlay hides as soon as another window gets focus and returns when you switch back to the game.
@@ -177,8 +197,8 @@ Then open `http://127.0.0.1:8765` (dashboard) or `http://127.0.0.1:8765/overlay`
 
 1. Start Bazaar Helper, then start (or continue) a run in The Bazaar.
 2. The header shows **Direct Memory active** once Direct Memory Capture is attached. Your hero, day and board fill in automatically.
-3. When a shop, skill choice or encounter opens, the choice advisor ranks the options. Click **Bought ✓** after buying so the board updates straight away (memory capture also picks this up by itself).
-4. Check the board section: if the optimizer finds a better order, it shows it with an explanation. Rearrange your board in the game to match.
+3. When a shop, skill choice or encounter opens, the app shows the numbered step-by-step plan and the choice advisor ranks the options. Click **Bought ✓** after buying so the board updates straight away (memory capture also picks this up by itself).
+4. Check the board section (or the on-screen board strip): if the optimizer finds a better order, it shows it with an explanation. Rearrange your board in the game to match.
 5. **Load last run** replays `Player-prev.log`, handy for reviewing a finished run.
 
 ### Global hotkeys (Windows)
@@ -213,7 +233,16 @@ flowchart LR
 - **Backend:** a FastAPI app (`backend/main.py`) on `127.0.0.1:8765`. All input sources update one `RunState`; changes are bundled and pushed to every connected client over the `/ws` WebSocket. User actions (manual offers, settings, apply board, …) go through REST endpoints under `/api/*`.
 - **Direct Memory Capture:** `backend/mono_capture_worker.py` runs as a separate process, attaches Frida to `TheBazaar.exe` and injects `capture_mono_agent.js`, which hooks the game's Mono classes. It detaches cleanly on shutdown so the game is not affected. You can turn it off in the settings (⚙ → *Direct Memory & Scan Display*).
 - **Game data:** items, skills, encounters, tags, cooldowns and positional rules are read **read-only** from the game's local `GameData.db`. Nothing is written to the game.
-- **Optimizer:** `backend/optimizer.py` is pure logic: board ordering, stash swaps, and the item, skill, encounter and upgrade recommendations.
+- **Optimizer & simulation:**
+  - `backend/optimizer.py` handles board ordering, stash swaps, purchase plans, phase/economy weighting and item, skill, encounter and upgrade recommendations.
+  - `backend/combat_sim.py` is the event-driven Monte Carlo combat simulator (cooldowns, statuses, sandstorm, Wilson CI and tooltip fallback).
+  - `backend/sim_structured.py` translates the structured `Abilities`/`Auras` trees from `GameData.db` into `combat_sim` effects and reports any unsupported effects instead of silently ignoring them.
+  - `backend/sim_eval.py` evaluates a board's weighted win chance against representative opponents for the current day using fixed seeds, caching and a configurable time budget.
+  - `backend/sim_validation.py` collects real fight records into `data/combat_fights.json` and benchmarks simulator predictions against actual outcomes (Brier score, duration, ending HP).
+  - `backend/shop_advice.py` provides simulation-backed reroll, sell and enchantment advice on top of `sim_eval`.
+  - `backend/choice_value.py` converts event and path outcomes (gold, income, max HP, XP, item buffs, items) into a single currency of win-chance points.
+  - `backend/plan.py` combines the purchase plan, shop advice, choice values and optimal board into one numbered step-by-step plan per screen.
+  - `backend/marker_overlay.py` & `backend/best_choice.py` run the click-through on-screen marker layer and best-board strip over the game window.
 - **Frontend:** plain HTML/CSS/JavaScript in `static/`, no build step.
 - **Launcher:** `Bazaar Helper.exe` is a small native C# launcher (`launcher/BazaarHelper.cs`) that starts `pythonw -m backend.overlay` without a console window.
 
@@ -258,6 +287,16 @@ The `data/` folder holds runtime files only (settings, caches, extracted icons, 
 # Run the tests (unittest, needs a local game install for GameData.db)
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 
+# Measure combat simulator coverage against GameData.db (--tooltip to compare, --why N for top gaps)
+.\.venv\Scripts\python.exe scripts\sim_coverage.py
+
+# Compare structured effect translation against the legacy tooltip parser (--tol 0.05, --limit N)
+.\.venv\Scripts\python.exe scripts\sim_compare.py
+
+# Collect real fights and calibrate the combat simulator against actual outcomes
+.\.venv\Scripts\python.exe -m backend.sim_validation collect
+.\.venv\Scripts\python.exe -m backend.sim_validation report
+
 # Rebuild the native launcher (uses the built-in .NET Framework csc.exe)
 launcher\build_launcher.bat
 ```
@@ -265,8 +304,9 @@ launcher\build_launcher.bat
 Project layout:
 
 ```text
-backend/    FastAPI app, game-state sources, optimizer, Frida agent
+backend/    FastAPI app, game-state sources, optimizer, combat simulator, Frida agent
 static/     Dashboard (index.html, app.js) and overlay (overlay.html, overlay.js)
+scripts/    Simulator coverage & comparison tools (sim_coverage.py, sim_compare.py)
 launcher/   Native "Bazaar Helper.exe" launcher (C#)
 tests/      unittest suite
 docs/       Screenshots for this README
