@@ -175,6 +175,7 @@ def _resolve_placeholder_value(
     ref_kind: str,
     ref_id: str,
     attrs: dict[str, Any],
+    suffix: str = "",
 ) -> str | None:
     section = raw_entry.get("Abilities" if ref_kind == "ability" else "Auras") or {}
     obj = section.get(ref_id)
@@ -184,6 +185,12 @@ def _resolve_placeholder_value(
     val = action.get("Value")
     if isinstance(val, dict):
         vtype = val.get("$type", "")
+        if suffix == "mod" and vtype == "TReferenceValueCardCount":
+            # "{aura.N.mod}": the multiplier applied per counted card (e.g. Great Eagle: 4 Rage per Flying item)
+            mv = (val.get("Modifier") or {}).get("Value") or {}
+            if mv.get("$type") == "TFixedValue" and mv.get("Value") is not None:
+                num = mv["Value"]
+                return str(int(num)) if float(num).is_integer() else str(num)
         if vtype == "TFixedValue" and val.get("Value") is not None:
             num = val["Value"]
             return str(int(num)) if float(num).is_integer() else str(num)
@@ -602,10 +609,10 @@ class GameData:
                 continue
 
             def _repl(m: re.Match[str]) -> str:
-                resolved = _resolve_placeholder_value(raw, m.group(1), m.group(2), base_attrs)
+                resolved = _resolve_placeholder_value(raw, m.group(1), m.group(2), base_attrs, m.group(3) or "")
                 return resolved if resolved is not None else m.group(0)
 
-            txt = re.sub(r"\{(ability|aura)\.([^.}]+)(?:\.[^}]+)?\}", _repl, txt)
+            txt = re.sub(r"\{(ability|aura)\.([^.}]+)(?:\.([^}]+))?\}", _repl, txt)
             out.append(_strip_rich_text(txt))
         return out
 

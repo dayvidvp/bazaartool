@@ -17,7 +17,9 @@ Model
   ``SkillCard`` plus the tier attributes (``DamageAmount``, ``HasteTargets`` ...).
   Supported: on-use actions, "When you <event>, <action>" triggers,
   "When this is destroyed, <action>" + "Destroy this" (self-destroying items),
-  "At the start of each fight, <action>", "Heated:/Chilled:" conditional lines,
+  "At the start of each fight, <action>", "Heated:/Chilled:" conditional lines (also when the item
+  gets Heated/Chilled during the fight), Flying (start Flying, "When your items start Flying",
+  "use a Flying item", per-Flying-item Rage) and Heat,
   "Shield X for each Chilled item you have", "Deal Damage equal to this item's
   Shield", "This has +X% Crit Chance for its first N use(s) each fight",
   self-scaling "this gains <N>" triggers (e.g. Refractor), Rage gain and the
@@ -64,14 +66,14 @@ _TIER_ORDER = ("Bronze", "Silver", "Gold", "Diamond", "Legendary")
 # ---------------------------------------------------------------------------
 
 KINDS_PLAYER = ("damage", "shield", "burn", "poison", "heal", "regen")
-KINDS_CARD = ("haste", "slow", "freeze", "charge", "reload", "chill")
+KINDS_CARD = ("haste", "slow", "freeze", "charge", "reload", "chill", "fly", "heat")
 
 
 @dataclass
 class Effect:
     """One action. ``target`` for card actions: self|adjacent|all|random|left|right."""
 
-    kind: str  # damage|shield|burn|poison|heal|regen|haste|slow|freeze|charge|reload|chill|destroy|rage|buff|cleanse
+    kind: str  # damage|shield|burn|poison|heal|regen|haste|slow|freeze|charge|reload|chill|fly|heat|destroy|rage|buff|cleanse
     amount: float  # HP-ish amount, or milliseconds for haste/slow/freeze/charge
     target: str = "self"
     count: int = 1
@@ -82,7 +84,9 @@ class Effect:
     attr: str = ""  # kind "buff": damage|shield|burn|poison|heal|regen|crit|multicast|...
     mode: str = "add"  # kind "buff": add|multiply
     per: str = ""  # dynamic scaling: self_damage|self_shield|max_hp_pct|rage_gained|enemy_burn|...
-    condition: str = ""  # enraged|not_enraged (conditional on-use line)
+    condition: str = ""  # enraged|not_enraged|heated|chilled (conditional on-use line)
+    state: str = ""  # card targets: only items that are "heated"|"flying" (dynamic combat state)
+    nearest: bool = False  # card targets left/right: only the nearest `count` item(s) ("the item to the left")
 
 
 @dataclass
@@ -224,15 +228,23 @@ _TARGETS_ATTR = {
     "reload": "ReloadTargets",
 }
 _ACTION_RE = re.compile(
-    r"^(deal|shield|burn|poison|heal|regen|haste|slow|freeze|charge|reload|chill|destroy|gain|cleanse)\b(.*)$",
+    r"^(deal|shield|burn|poison|heal|regen|haste|slow|freeze|charge|reload|chill|heat|destroy|gain|cleanse)\b(.*)$",
     re.IGNORECASE,
 )
 _NUM_RE = re.compile(r"(\d+(?:\.\d+)?)")
 _SECONDS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*s(?:econds?|econd\(s\))?\b", re.IGNORECASE)
 _TRIGGER_RE = re.compile(r"^when (?:you|your items?) (.+),\s*(.+)$", re.IGNORECASE)
+_TRIGGER_INSTEAD_RE = re.compile(  # the action itself contains commas: "..., if you are Enraged, ... instead"
+    r"^when (?:you|your items?) ([^,]+),\s*(.+,\s*if you are enraged,\s*.+\s+instead)$", re.IGNORECASE
+)
 _DESTROY_TRIGGER_RE = re.compile(r"^when this is destroyed,\s*(.+)$", re.IGNORECASE)
 _START_RE = re.compile(r"^at the start of (?:each|the|every) (?:fight|combat),?\s*(.+)$", re.IGNORECASE)
 _SLOT_COND_RE = re.compile(r"^(heated|chilled):\s*(.+)$", re.IGNORECASE)
+_FLY_RE = re.compile(r"^(.+?)\s+starts?\s+flying$", re.IGNORECASE)
+_FLY_COUNT_RE = re.compile(r"^(?:(\d+)|an?|\{(?:ability|aura)\.[^}]*\})\s+(?:other\s+)?items?$", re.IGNORECASE)
+_FLY_TRIGGER_RE = re.compile(r"^starts?\s+flying$", re.IGNORECASE)
+_RAGE_PER_FLYING_RE = re.compile(r"^gain\s+(\d+(?:\.\d+)?)\s+rage\s+for each flying item you have$", re.IGNORECASE)
+_ENRAGED_INSTEAD_RE = re.compile(r"^(.+?),\s*if you are enraged,\s*(.+?)\s+instead$", re.IGNORECASE)
 _IF_ENRAGED_RE = re.compile(r"^if you are (enraged|not enraged),\s*(.+)$", re.IGNORECASE)
 _WHILE_RE = re.compile(r"^while you are (enraged|not enraged),\s*(.+)$", re.IGNORECASE)
 _FIRST_ANY_USE_RE = re.compile(r"^the first time any item is used(?: each fight)?,\s*(.+)$", re.IGNORECASE)
@@ -602,16 +614,43 @@ def _parse_self_or_board_gain(
     return None
 
 
+def _parse_fly(subject: str, attrs: dict[str, Any]) -> Effect | None:
+    """"<subject> start(s) Flying" -> Effect(kind="fly"); the subject picks the target."""
+    if subject in ("this", "it"):
+        return Effect(kind="fly", amount=0.0, target="self")
+    if subject in ("the item to the left", "the item to the right"):
+        return Effect(kind="fly", amount=0.0, target=subject.rsplit(" ", 1)[1], count=1, nearest=True)
+    if subject in ("adjacent items", "adjacent item"):
+        return Effect(kind="fly", amount=0.0, target="adjacent", count=2)
+    m = _FLY_COUNT_RE.match(subject)
+    if m:
+        n = int(_num(attrs.get("FlyingTargets")) or (m.group(1) or 1))
+        return Effect(kind="fly", amount=0.0, target="random", count=max(1, n))
+    return None
+
+
 def parse_action(text: str, attrs: dict[str, Any] | None = None, tags: Iterable[str] = ()) -> Effect | None:
     """Parse one imperative tooltip sentence ("Deal 20 Damage", "Haste adjacent items 1s")."""
     attrs = attrs or {}
     s = text.strip().rstrip(".")
+    m = _FLY_RE.match(s)
+    if m:
+        return _parse_fly(m.group(1).strip().lower(), attrs)
+    m = _RAGE_PER_FLYING_RE.match(s)
+    if m:
+        return Effect(kind="rage", amount=float(m.group(1)), per="flying_items")
     m = _ACTION_RE.match(s)
     if not m:
         return None
     verb = m.group(1).lower()
     rest = m.group(2).strip()
     rest_l = rest.lower()
+    if verb == "heat":
+        if rest_l in ("an item", "another item"):
+            return Effect(kind="heat", amount=0.0, target="random", exclude_self=rest_l.startswith("another"))
+        if rest_l == "adjacent items":
+            return Effect(kind="heat", amount=0.0, target="adjacent", count=2)
+        return None
     if verb == "destroy":
         return Effect(kind="destroy", amount=0.0, target="self") if rest_l in ("this", "it") else None
     if verb == "chill":
@@ -697,6 +736,12 @@ def parse_action(text: str, attrs: dict[str, Any] | None = None, tags: Iterable[
     if re.search(r"\bnon-weapons?\b", rest_l):
         exclude_tag = "Weapon"
         target = "all"
+    state = ""
+    if re.search(r"\bheated\b", rest_l):
+        state = "heated"
+    elif re.search(r"\bflying\b", rest_l):
+        state = "flying"
+    nearest = target in ("left", "right") and bool(re.match(r"^the\b.*\bitem\b", rest_l))
     tag = ""
     for t in list(dict.fromkeys(list(tags) + list(_DEFAULT_TAGS))):
         if re.search(rf"\b{re.escape(t.lower())}s?\b", rest_l):
@@ -712,6 +757,8 @@ def parse_action(text: str, attrs: dict[str, Any] | None = None, tags: Iterable[
         exclude_self=exclude_self,
         tag=tag,
         exclude_tag=exclude_tag,
+        state=state,
+        nearest=nearest,
     )
 
 
@@ -723,6 +770,14 @@ def _parse_trigger_actions(
     self_kinds: Iterable[str],
 ) -> list[Effect] | None:
     text = re.sub(r"\s*\[[^\]]*\]\s*$", "", text).strip()
+    mi = _ENRAGED_INSTEAD_RE.match(text)
+    if mi:
+        base = parse_action(mi.group(1), attrs, tags)
+        alt = parse_action(mi.group(2), attrs, tags)
+        if base is None or alt is None:
+            return None
+        base.condition, alt.condition = "not_enraged", "enraged"
+        return [base, alt]
     effs = _parse_self_or_board_gain(text, attrs, refs, self_kinds)
     if effs:
         return effs
@@ -778,6 +833,9 @@ def _parse_use_condition(cond: str, tags: Iterable[str]) -> tuple[str, tuple[str
         if re.search(rf"\b{sz}\b", low):
             sizes.append(sz.capitalize())
     tags_any: list[str] = []
+    for state in ("flying", "heated"):
+        if re.search(rf"\b{state}\b", low):
+            tags_any.append("@" + state.capitalize())  # dynamic state, see _has_tag
     for t in tag_list:
         if t == exclude_tag:
             continue
@@ -816,7 +874,7 @@ def parse_trigger(
         if m:
             effs = _parse_trigger_actions(m.group(1), attrs, tags, refs_list, kinds_list)
             return Trigger(event=ev, effect=effs[0], extra_effects=effs[1:]) if effs else None
-    m = _TRIGGER_RE.match(s)
+    m = _TRIGGER_INSTEAD_RE.match(s) or _TRIGGER_RE.match(s)
     if not m:
         return None
     cond = m.group(1).strip().lower()
@@ -838,6 +896,8 @@ def parse_trigger(
             size=size,
             exclude_tag=exclude_tag,
         )
+    if _FLY_TRIGGER_RE.match(cond):
+        return Trigger(event="fly_start", effect=effs[0], extra_effects=effs[1:])
     words = [w.strip() for w in re.split(r"\s+or\s+|,", cond) if w.strip()]
     events = [_EVENT_WORDS.get(w.split()[0]) for w in words]
     if not events or any(e is None for e in events) or any(len(w.split()) > 1 for w in words):
@@ -1015,7 +1075,14 @@ def _classify_line(
     m = _SLOT_COND_RE.match(s)
     if m:
         if m.group(1).lower() != (slot_effect or "").lower():
-            return True  # condition not met: effect inactive, not "unsupported"
+            # not heated/chilled by its slot: the line can still switch on during the fight
+            # (Microwave heats, Chill); other lines stay inactive, not "unsupported"
+            if on_use is not None and not m.group(2).lower().startswith(("when ", "at the start")):
+                dyn = parse_action(m.group(2), attrs, tags)
+                if dyn is not None:
+                    dyn.condition = m.group(1).lower()
+                    on_use.append(dyn)
+            return True
         s = m.group(2)
     m = _IF_ENRAGED_RE.match(s)
     if m:
@@ -1304,7 +1371,7 @@ def from_combat_record(fight: dict[str, Any], gamedata: "GameData", side: str) -
 class _Item:
     __slots__ = (
         "spec", "side", "idx", "remaining", "haste", "slow", "freeze", "ammo", "uses",
-        "destroyed", "chilled", "add", "mult",
+        "destroyed", "chilled", "heated", "flying", "add", "mult",
     )
 
     def __init__(self, spec: ItemSpec, side: int, idx: int) -> None:
@@ -1319,6 +1386,8 @@ class _Item:
         self.uses = 0
         self.destroyed = False
         self.chilled = (spec.slot_effect or "").lower() == "chilled"
+        self.heated = (spec.slot_effect or "").lower() == "heated"
+        self.flying = False
         self.add: dict[str, float] = {}
         self.mult: dict[str, float] = {}
 
@@ -1461,6 +1530,8 @@ class _Fight:
             return foe.max_hp * amount / 100.0
         if per == "rage_gained":
             return side.rage_gained * amount
+        if per == "flying_items":
+            return sum(1 for i in side.items if i.flying and not i.destroyed) * amount
         if per == "enemy_burn":
             return foe.burn * amount
         if per == "own_shield":
@@ -1624,6 +1695,8 @@ class _Fight:
             cands = [i for i in cands if eff.tag in i.spec.tags]
         if eff.exclude_tag:
             cands = [i for i in cands if eff.exclude_tag not in i.spec.tags]
+        if eff.state:
+            cands = [i for i in cands if getattr(i, eff.state)]
         count = eff.count
         if src is not None and eff.kind in ("slow", "freeze"):
             add_targets, mult_targets = self._item_attr_add_mult(own, src, eff.kind + "_targets")
@@ -1635,10 +1708,13 @@ class _Fight:
                 cands = [i for i in cands if i is not src]
             if eff.target == "adjacent":
                 return [i for i in cands if _adjacent(i.spec, src.spec)]
-            if eff.target == "left":
-                return [i for i in cands if i.spec.position < src.spec.position]
-            if eff.target == "right":
-                return [i for i in cands if i.spec.position > src.spec.position]
+            if eff.target in ("left", "right"):
+                sign = -1 if eff.target == "left" else 1
+                side_c = [i for i in cands if (i.spec.position - src.spec.position) * sign > 0]
+                if eff.nearest:  # "the item to the left": only the closest one
+                    side_c.sort(key=lambda i: abs(i.spec.position - src.spec.position))
+                    return side_c[:count]
+                return side_c
         elif eff.target == "self":
             return []
         if eff.target == "all" or len(cands) <= count:
@@ -1712,6 +1788,27 @@ class _Fight:
             return (eff.amount + add) * mult
         return eff.amount
 
+    def _state_targets(self, src: _Item | None, own: _Side, eff: Effect) -> list[_Item]:
+        """Targets for fly/heat: own items (also without cooldown) not yet in that state."""
+        attr = "flying" if eff.kind == "fly" else "heated"
+        cands = [i for i in own.items if not i.destroyed and not getattr(i, attr)]
+        if src is None:
+            return cands if eff.target == "all" else self.rng.sample(cands, min(eff.count, len(cands)))
+        if eff.target == "self":
+            return [i for i in cands if i is src]
+        if eff.exclude_self:
+            cands = [i for i in cands if i is not src]
+        if eff.target == "adjacent":
+            return [i for i in cands if _adjacent(i.spec, src.spec)]
+        if eff.target in ("left", "right"):
+            sign = -1 if eff.target == "left" else 1
+            side_c = [i for i in cands if (i.spec.position - src.spec.position) * sign > 0]
+            side_c.sort(key=lambda i: abs(i.spec.position - src.spec.position))
+            return side_c[: eff.count]
+        if len(cands) <= eff.count:
+            return cands
+        return self.rng.sample(cands, eff.count)
+
     def _gain_rage(self, side_idx: int, amount: float, depth: int) -> None:
         side = self.sides[side_idx]
         amount *= self._player_mult(side, "rage_mult")
@@ -1743,7 +1840,10 @@ class _Fight:
     def apply(self, src: _Item | None, side_idx: int, eff: Effect, crit: bool, depth: int) -> None:
         own = self.sides[side_idx]
         foe = self.sides[1 - side_idx]
-        if eff.condition and not self._mod_cond(own, eff.condition):
+        if eff.condition in ("heated", "chilled"):
+            if src is None or not getattr(src, eff.condition):
+                return
+        elif eff.condition and not self._mod_cond(own, eff.condition):
             return
         k = eff.kind
         if k == "destroy":
@@ -1781,6 +1881,13 @@ class _Fight:
             self._heal(own, amount)
         elif k == "regen":
             own.regen += amount
+        elif k in ("fly", "heat"):
+            for it in self._state_targets(src, own, eff):
+                if k == "heat":
+                    it.heated = True
+                else:
+                    it.flying = True
+                    self._fire_event(side_idx, "fly_start", it, depth)
         elif k == "chill":
             cands = [i for i in own.items if i is not src and not i.chilled and not i.destroyed]
             if cands:
@@ -1803,6 +1910,13 @@ class _Fight:
                     it.ammo = it.spec.ammo_max
         self._fire_event(side_idx, k, src, depth)
 
+    @staticmethod
+    def _has_tag(item: _Item, tag: str) -> bool:
+        """Static card tag, or ("@Flying"/"@Heated") the item's current combat state."""
+        if tag.startswith("@"):
+            return bool(getattr(item, tag[1:].lower(), False))
+        return tag in item.spec.tags
+
     def _fire_event(self, side_idx: int, event: str, src: _Item | None, depth: int) -> None:
         if depth >= MAX_TRIGGER_DEPTH:
             return
@@ -1812,9 +1926,9 @@ class _Fight:
             if event == "use":
                 if ev != "use" or src is None:
                     continue
-                if trg.tag and trg.tag not in src.spec.tags:
+                if trg.tag and not self._has_tag(src, trg.tag):
                     continue
-                if trg.tags_any and not any(t in src.spec.tags for t in trg.tags_any):
+                if trg.tags_any and not any(self._has_tag(src, t) for t in trg.tags_any):
                     continue
                 if trg.exclude_tag and trg.exclude_tag in src.spec.tags:
                     continue

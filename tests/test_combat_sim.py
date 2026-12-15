@@ -104,7 +104,7 @@ class TestParsing(unittest.TestCase):
         )
         unsup: dict[str, int] = {}
         spec = cs.item_spec_from_card(c, "Bronze", 0, "", unsup)
-        self.assertEqual([e.kind for e in spec.on_use], ["shield", "burn"])
+        self.assertEqual([e.kind for e in spec.on_use if not e.condition], ["shield", "burn"])
         self.assertEqual(list(unsup), ["Burrito: Gain 25 Max Health"])
         heated = cs.item_spec_from_card(c, "Bronze", 0, "Heated", {})
         self.assertEqual([e.kind for e in heated.on_use], ["shield", "burn", "damage"])
@@ -393,7 +393,7 @@ class TestHome199Mechanics(unittest.TestCase):
         gold = cs.item_spec_from_card(cooler_card, "Gold", 1, "Chilled", {})
         self.assertEqual(gold.on_use[0].amount, 60.0)
         plain = cs.item_spec_from_card(cooler_card, "Silver", 1, "", {})
-        self.assertEqual([e.kind for e in plain.on_use], ["shield"])
+        self.assertEqual([e.kind for e in plain.on_use if not e.condition], ["shield"])
 
         chilled_weapon = cs.ItemSpec("A", 2000, position=0, slot_effect="Chilled", on_use=[cs.Effect("damage", 1)])
         plain_weapon = cs.ItemSpec("B", 2000, position=2, on_use=[cs.Effect("damage", 1)])
@@ -629,6 +629,115 @@ class TestHome200Mechanics(unittest.TestCase):
         self.assertAlmostEqual(fight._item_rate(fight.sides[0], item), 1.0 / 0.9)
 
 
+class TestHome201Mechanics(unittest.TestCase):
+    """HOME-201: Flying, Heat/Heated and the Burn interactions."""
+
+    def _fight(self, items, triggers=(), mhp=1000):
+        p = cs.CombatantSpec("P", 1000, items=list(items), triggers=list(triggers))
+        return cs._Fight(p, cs.CombatantSpec("M", mhp, items=[cs.ItemSpec("Claw", 99000, on_use=[cs.Effect("damage", 1)])]), random.Random(0))
+
+    def test_parse_fly_heat_and_state_actions(self):
+        self.assertEqual(cs.parse_action("This starts Flying").target, "self")
+        left = cs.parse_action("The item to the left starts Flying")
+        self.assertEqual((left.kind, left.target, left.nearest), ("fly", "left", True))
+        two = cs.parse_action("{ability.0.targets} items start Flying", {"FlyingTargets": 2})
+        self.assertEqual((two.kind, two.target, two.count), ("fly", "random", 2))
+        self.assertEqual(cs.parse_action("Adjacent items start Flying").target, "adjacent")
+        self.assertEqual(cs.parse_action("Heat adjacent items").kind, "heat")
+        charge = cs.parse_action("Charge adjacent Heated items 1s second(s)", {"ChargeAmount": 1000, "ChargeTargets": 2})
+        self.assertEqual((charge.kind, charge.state), ("charge", "heated"))
+        trg = cs.parse_trigger("When your items start Flying, Burn 3", {"BurnApplyAmount": 3})
+        self.assertEqual((trg.event, trg.effect.kind), ("fly_start", "burn"))
+        use = cs.parse_trigger("When you use a Flying item, Shield 5", {"ShieldApplyAmount": 5})
+        self.assertEqual((use.event, use.tags_any), ("use", ("@Flying",)))
+
+    def test_levitation_pad_hastes_and_flies_nearest_left_item_only(self):
+        a = weapon("A", 50000, 1, pos=0)
+        b = weapon("B", 50000, 1, pos=1)
+        pad = cs.ItemSpec("Pad", 50000, position=2, on_use=[
+            cs.Effect("haste", 3000, "left", nearest=True), cs.Effect("fly", 0, "left", nearest=True)])
+        f = self._fight([a, b, pad])
+        ia, ib, ipad = f.sides[0].items
+        f.use_item(ipad)
+        self.assertEqual((ia.haste, ib.haste), (0.0, 3.0))
+        self.assertEqual((ia.flying, ib.flying, ipad.flying), (False, True, False))
+
+    def test_fly_start_fires_only_for_new_flyers_and_triggers_burn_and_freeze(self):
+        trig = [
+            cs.Trigger("fly_start", cs.Effect("burn", 3)),
+            cs.Trigger("fly_start", cs.Effect("freeze", 500, "random")),
+        ]
+        sampler = cs.ItemSpec("Sampler", 50000, position=0, on_use=[
+            cs.Effect("fly", 0, "random", count=2), cs.Effect("haste", 1000, "all", count=10, exclude_self=True, state="flying")],
+            triggers=trig)
+        x, y = weapon("X", 50000, 1, pos=1), weapon("Y", 50000, 1, pos=2)
+        f = self._fight([sampler, x, y])
+        isam, ix, iy = f.sides[0].items
+        f.use_item(isam)
+        self.assertEqual(sum(i.flying for i in (isam, ix, iy)), 2)
+        self.assertEqual(f.sides[1].burn, 6.0)
+        self.assertEqual(f.sides[1].items[0].freeze, 1.0)
+        # haste only hits flying items other than the sampler
+        for it in (ix, iy):
+            self.assertEqual(it.haste, 1.0 if it.flying else 0.0)
+        f.use_item(isam)  # third item flies now, already-flying ones don't re-trigger
+        self.assertEqual(sum(i.flying for i in (isam, ix, iy)), 3)
+        self.assertEqual(f.sides[1].burn, 9.0)
+
+    def test_use_flying_item_trigger_and_enraged_instead(self):
+        eagle_trg = cs.Trigger("use", cs.Effect("heal", 50, condition="not_enraged"),
+                               tags_any=("@Flying",), extra_effects=[cs.Effect("damage", 50, condition="enraged")])
+        eagle = cs.ItemSpec("Eagle", 50000, position=0, triggers=[eagle_trg],
+                            on_use=[cs.Effect("fly", 0, "random", count=2), cs.Effect("rage", 4, per="flying_items")])
+        wing = weapon("Wing", 50000, 1, pos=1)
+        f = self._fight([eagle, wing])
+        f.sides[0].hp = 500.0
+        ie, iw = f.sides[0].items
+        f.use_item(iw)  # not flying yet: nothing
+        self.assertEqual((f.sides[0].hp, f.sides[1].hp), (500.0, 999.0))
+        f.use_item(ie)  # both fly, rage 4*2, eagle (flying) heals
+        self.assertEqual(f.sides[0].rage, 8.0)
+        self.assertEqual(f.sides[0].hp, 550.0)
+        f.sides[0].enraged_remaining = 5.0
+        f.use_item(iw)  # flying + enraged: damage instead of heal
+        self.assertEqual((f.sides[0].hp, f.sides[1].hp), (550.0, 948.0))
+
+    def test_microwave_heats_adjacent_charges_heated_and_shields_on_heated_use(self):
+        a, c = weapon("A", 10000, 1, pos=0), weapon("C", 10000, 1, pos=2)
+        far = weapon("Far", 10000, 1, pos=5)
+        mw = cs.ItemSpec("Microwave", 3000, position=1, on_use=[
+            cs.Effect("charge", 1000, "adjacent", count=2, state="heated"), cs.Effect("heat", 0, "adjacent", count=2)],
+            triggers=[cs.Trigger("use", cs.Effect("shield", 20), tags_any=("@Heated",))])
+        f = self._fight([a, mw, c, far])
+        ia, imw, ic, ifar = f.sides[0].items
+        f.use_item(imw)  # nothing heated yet when charging, then adjacent items get heated
+        self.assertEqual((ia.heated, ic.heated, ifar.heated, imw.heated), (True, True, False, False))
+        self.assertEqual((ia.remaining, ic.remaining), (10.0, 10.0))
+        self.assertEqual(f.sides[0].shield, 0.0)
+        f.use_item(imw)  # now the heated neighbours are charged
+        self.assertEqual((ia.remaining, ic.remaining, ifar.remaining), (9.0, 9.0, 10.0))
+        f.use_item(ia)
+        self.assertEqual(f.sides[0].shield, 20.0)
+        f.use_item(ifar)  # not heated: no shield
+        self.assertEqual(f.sides[0].shield, 20.0)
+
+    def test_heated_conditional_line_switches_on_when_item_gets_heated(self):
+        burner = tiered_card("b", "Burner", ["Deal 5 Damage", "Heated: Burn 3"], {"Bronze": {"CooldownMax": 4000, "DamageAmount": 5, "BurnApplyAmount": 3}})
+        spec = cs.item_spec_from_card(burner, "Bronze", 0, "")
+        f = self._fight([spec])
+        it = f.sides[0].items[0]
+        f.use_item(it)
+        self.assertEqual(f.sides[1].burn, 0.0)
+        it.heated = True
+        f.use_item(it)
+        self.assertEqual(f.sides[1].burn, 3.0)
+        # statically heated slot: unconditional as before
+        spec2 = cs.item_spec_from_card(burner, "Bronze", 0, "Heated")
+        g = self._fight([spec2])
+        g.use_item(g.sides[0].items[0])
+        self.assertEqual(g.sides[1].burn, 3.0)
+
+
 class TestWithGameData(unittest.TestCase):
     """Uses the real GameData.db when present (skipped otherwise)."""
 
@@ -709,7 +818,7 @@ class TestWithGameData(unittest.TestCase):
         self.assertEqual(spec("Cooler", "Gold", "Chilled")[0].on_use[0].amount, 60.0)
         self.assertEqual(spec("Cooler", "Diamond", "Chilled")[0].on_use[0].amount, 120.0)
         self.assertEqual(spec("Cooler", "Silver", "")[1], {})
-        self.assertEqual([e.kind for e in spec("Cooler", "Silver", "")[0].on_use], ["shield"])
+        self.assertEqual([e.kind for e in spec("Cooler", "Silver", "")[0].on_use if not e.condition], ["shield"])
 
     def test_home199_board_simulates_without_unsupported_effects(self):
         by_title = {c.title: c for c in self.gd.playable_items}
@@ -918,6 +1027,53 @@ class TestWithGameData(unittest.TestCase):
         fight = cs._Fight(p, cs.CombatantSpec("M", 1000), random.Random(0))
         fight._start_enrage(0, 0)
         self.assertAlmostEqual(fight._item_rate(fight.sides[0], fight.sides[0].items[0]), 1.0)
+
+    def test_home201_flying_and_heat_items_use_gamedata_values(self):
+        by_title = {c.title: c for c in self.gd.playable_items}
+
+        def spec(title: str, tier: str):
+            uns: dict[str, int] = {}
+            return cs.item_spec_from_card(by_title[title], tier, 0, "", uns, self.tags), uns
+
+        eagle, uns = spec("Great Eagle", "Gold")
+        self.assertEqual(uns, {})
+        self.assertEqual([e.kind for e in eagle.on_use], ["fly", "rage"])
+        self.assertEqual(eagle.on_use[0].count, 2)
+        self.assertEqual((eagle.on_use[1].amount, eagle.on_use[1].per), (4.0, "flying_items"))  # {aura.3.mod}
+        heal, dmg = eagle.triggers[0].effect, eagle.triggers[0].extra_effects[0]
+        self.assertEqual((heal.kind, heal.amount, heal.condition), ("heal", 100.0, "not_enraged"))
+        self.assertEqual((dmg.kind, dmg.amount, dmg.condition), ("damage", 100.0, "enraged"))
+
+        sampler, uns = spec("Atmospheric Sampler", "Diamond")
+        self.assertEqual(uns, {})
+        self.assertEqual([e.kind for e in sampler.on_use], ["fly", "haste"])
+        self.assertEqual((sampler.on_use[1].amount, sampler.on_use[1].state), (2000.0, "flying"))
+        self.assertEqual((sampler.triggers[0].event, sampler.triggers[0].effect.amount), ("fly_start", 500.0))
+
+        pad, uns = spec("Levitation Pad", "Gold")
+        self.assertEqual(uns, {})
+        self.assertEqual((pad.on_use[0].amount, pad.on_use[0].nearest), (3000.0, True))
+        self.assertEqual(pad.on_use[1].kind, "fly")
+
+        mw, uns = spec("Microwave", "Gold")
+        self.assertEqual(uns, {})
+        self.assertEqual([(e.kind, e.state) for e in mw.on_use], [("charge", "heated"), ("heat", "")])
+        self.assertEqual((mw.triggers[0].effect.amount, mw.triggers[0].tags_any), (40.0, ("@Heated",)))
+
+    def test_home201_real_board_simulates_without_unsupported_effects(self):
+        by_title = {c.title: c for c in self.gd.playable_items}
+        board = [
+            (by_title["Great Eagle"].id, "Gold", "", 0),
+            (by_title["Balloon Engine"].id, "Bronze", "", 1),
+            (by_title["Levitation Pad"].id, "Gold", "", 2),
+            (by_title["Atmospheric Sampler"].id, "Gold", "", 3),
+            (by_title["Microwave"].id, "Gold", "", 4),
+        ]
+        p = cs._build_combatant("P", 300, self.gd, board, [])
+        m = cs.CombatantSpec("M", 150, items=[cs.ItemSpec("Claw", 1000, on_use=[cs.Effect("damage", 5)])])
+        r = cs.simulate(p, m, seed=1, time_budget_ms=None)
+        self.assertEqual(r.unsupported_effects, {})
+        self.assertGreater(r.win_rate, 0.0)
 
     def test_home200_real_board_simulates_without_unsupported_effects(self):
         by_title = {c.title: c for c in self.gd.playable_items}
