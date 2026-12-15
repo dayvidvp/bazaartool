@@ -1527,3 +1527,50 @@ body {
 .resize-grip {
   opacity: 0.5;
 }
+
+/* HOME-209: compacte sim-winstkans, delta en lage-dekking-hint (stijl HOME-203) */
+.sim-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 3px;
+}
+.sim-metrics[hidden] {
+  display: none;
+}
+.board-sim-strip {
+  margin: 0 0 4px;
+}
+.sim-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.sim-chip.win-good,
+.sim-chip.sim-delta-pos {
+  color: var(--good);
+  background: rgba(63, 209, 122, 0.13);
+}
+.sim-chip.win-mid {
+  color: var(--warn);
+  background: rgba(244, 164, 66, 0.13);
+}
+.sim-chip.win-bad,
+.sim-chip.sim-delta-neg {
+  color: var(--bad);
+  background: rgba(242, 109, 120, 0.13);
+}
+.sim-chip.sim-delta-flat {
+  color: var(--muted);
+  background: var(--surface-alt);
+}
+.sim-chip.sim-cov-low {
+  color: var(--muted);
+  background: rgba(244, 164, 66, 0.08);
+  font-weight: 500;
+}
