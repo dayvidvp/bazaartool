@@ -11,6 +11,7 @@ from unittest import mock
 
 os.environ["BAZAAR_NO_MONO"] = "1"
 
+import isolate_settings  # noqa: F401
 from backend import main as main_mod
 from backend import optimizer as opt_mod
 from backend.log_watcher import OwnedItem
