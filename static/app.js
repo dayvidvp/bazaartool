@@ -107,6 +107,64 @@
     return `<span class="${cls} win-${level}" title="${escapeHtml(title)}">${escapeHtml(t("enc.win_chance", { pct }))}</span>`;
   }
 
+  // HOME-209: gesimuleerde winstkans, delta en lage-dekking-hint bij offers en beste bord.
+  const SIM_LOW_COVERAGE = 0.5;
+
+  function simMetricsChips(obj, mode) {
+    if (!obj || typeof obj !== "object") return "";
+    const hasWin = typeof obj.win_chance === "number" && Number.isFinite(obj.win_chance);
+    const hasDelta = typeof obj.win_chance_delta === "number" && Number.isFinite(obj.win_chance_delta);
+    const hasLowCov =
+      typeof obj.sim_coverage === "number" &&
+      Number.isFinite(obj.sim_coverage) &&
+      obj.sim_coverage < SIM_LOW_COVERAGE;
+    if (!hasWin && !hasDelta && !hasLowCov) return "";
+
+    const chips = [];
+    const deltaChip = () => {
+      const deltaPct = Math.round(obj.win_chance_delta * 100);
+      if (mode === "board" && hasWin && deltaPct === 0) return;
+      const deltaSign = deltaPct > 0 ? `+${deltaPct}` : `${deltaPct}`;
+      const cls = deltaPct > 0 ? "sim-delta-pos" : deltaPct < 0 ? "sim-delta-neg" : "sim-delta-flat";
+      const labelKey = mode === "board" && hasWin ? "sim.win_delta_vs_cur" : "sim.win_delta";
+      const title = t("sim.win_delta_title", { delta: deltaSign });
+      chips.push(
+        `<span class="sim-chip ${cls}" title="${escapeHtml(title)}">${escapeHtml(t(labelKey, { delta: deltaSign }))}</span>`
+      );
+    };
+    const winChip = () => {
+      const pct = Math.round(obj.win_chance * 100);
+      const level = obj.win_chance >= 0.7 ? "good" : obj.win_chance >= 0.4 ? "mid" : "bad";
+      const labelKey = mode === "offer" && hasDelta ? "sim.win_chance_total" : "sim.win_chance";
+      const title = t("sim.win_chance_title", { pct });
+      chips.push(
+        `<span class="sim-chip sim-win win-${level}" title="${escapeHtml(title)}">${escapeHtml(t(labelKey, { pct }))}</span>`
+      );
+    };
+
+    if (mode === "offer") {
+      if (hasDelta) deltaChip();
+      if (hasWin) winChip();
+    } else {
+      if (hasWin) winChip();
+      if (hasDelta) deltaChip();
+    }
+
+    if (hasLowCov) {
+      const covPct = Math.round(obj.sim_coverage * 100);
+      const title = t("sim.low_coverage_title", { pct: covPct });
+      chips.push(
+        `<span class="sim-chip sim-cov-low" title="${escapeHtml(title)}">${escapeHtml(t("sim.low_coverage", { pct: covPct }))}</span>`
+      );
+    }
+    return chips.join("");
+  }
+
+  function simMetricsRow(obj, mode) {
+    const inner = simMetricsChips(obj, mode);
+    return inner ? `<div class="sim-metrics">${inner}</div>` : "";
+  }
+
   function escapeHtml(str) {
     return String(str ?? "")
       .replace(/&/g, "&amp;")
@@ -518,6 +576,7 @@
               <div class="score-bar"><div class="score-bar-fill" style="width:${r.score}%"></div></div>
               <span class="score-num">${r.score}/100</span>
             </div>
+            ${simMetricsRow(r, "offer")}
             <ul class="offer-reasons">${reasons}</ul>
             ${tip ? `<p class="offer-tooltip">${escapeHtml(tip)}</p>` : ""}
             <div class="offer-actions">
@@ -610,6 +669,12 @@
       pos: opt.positional_score,
       syn: opt.synergy_score,
     });
+    const boardSimEl = $("board-sim-metrics");
+    if (boardSimEl) {
+      const simHtml = simMetricsChips(opt, "board");
+      boardSimEl.innerHTML = simHtml;
+      boardSimEl.hidden = !simHtml;
+    }
 
     const sizeSel = $("board-size-select");
     if (sizeSel) {

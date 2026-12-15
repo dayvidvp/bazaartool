@@ -7,6 +7,11 @@ Nederlandstalige asserts.
 
 from __future__ import annotations
 
+try:  # moet vóór de TemporaryDirectory hieronder
+    import _tmpdir  # noqa: F401
+except ModuleNotFoundError:
+    from tests import _tmpdir  # noqa: F401
+
 import tempfile
 from pathlib import Path
 

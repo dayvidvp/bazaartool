@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+try:
+    import _tmpdir  # noqa: F401
+except ModuleNotFoundError:
+    from tests import _tmpdir  # noqa: F401
+
 import asyncio
 import json
 import os
@@ -17,6 +22,7 @@ from backend import optimizer as opt_mod
 from backend.log_watcher import OwnedItem
 from backend.main import AppContext
 from backend.optimizer import (
+    baseline_placement,
     build_upgrade_advice,
     match_meta_builds,
     optimize_placement,
@@ -80,19 +86,28 @@ class TestPayloadCache(unittest.TestCase):
 
         owned = st.all_owned_items()
         common = {"max_slots": 4, "slot_effects": st.slot_effects}
+        sim_ctx = {"day": st.day, "health": st.health_max or st.health, "hero": st.hero}
         skills = st.active_skill_cards()
         encounters = recommend_encounters(
             st.hero, owned, st.offered_encounters, builds, gd,
             max_slots=4, active_skills=skills, day=st.day, player=ctx._player_combatant(),
         )
+        baseline = baseline_placement(
+            st.hero, owned, builds, gd, max_slots=4, skills=skills,
+            slot_effects=st.slot_effects, day=st.day, health=st.health_max or st.health,
+        )
         expected = {
-            "optimization": optimize_placement(owned, gd, builds=builds, skills=skills, **common),
+            "optimization": optimize_placement(
+                owned, gd, builds=builds, skills=skills, **common, **sim_ctx
+            ),
             "matched_builds": match_meta_builds(st.hero, owned, builds, limit=8, gamedata=gd),
             "recommendations": recommend_offers(
-                st.hero, owned, st.offered_items, builds, gd, skills=skills, **common
+                st.hero, owned, st.offered_items, builds, gd, skills=skills, **common,
+                baseline=baseline, day=st.day, health=st.health_max or st.health,
             ),
             "skill_recommendations": recommend_skills(
-                st.hero, owned, st.offered_skills, builds, gd, current_skills=skills, **common
+                st.hero, owned, st.offered_skills, builds, gd, current_skills=skills, **common,
+                baseline=baseline, day=st.day, health=st.health_max or st.health,
             ),
             "encounter_recommendations": encounters,
             "upgrade_advice": build_upgrade_advice(
@@ -104,6 +119,12 @@ class TestPayloadCache(unittest.TestCase):
         self.assertTrue(payload["recommendations"] and payload["skill_recommendations"])
         for key in REC_KEYS:
             self.assertEqual(payload[key], expected[key], key)
+        # Nieuwe payloadvelden voor HOME-209/214.
+        for key in ("win_chance", "win_chance_delta", "sim_coverage"):
+            self.assertIn(key, payload["optimization"])
+            self.assertIn(key, payload["recommendations"][0])
+        self.assertIn("purchase_plan", payload)
+        self.assertIn("steps", payload["purchase_plan"])
 
     def test_optimizer_only_reruns_when_relevant_input_changes(self) -> None:
         ctx = _make_ctx()
@@ -114,25 +135,33 @@ class TestPayloadCache(unittest.TestCase):
             # 1x huidig bord, 1x baseline, 1x per offer en per skill-offer.
             self.assertEqual(inner.call_count, 4)
 
+            # Alleen goud verandert: de kern (bord/offers) blijft gecachet, het aankoopplan
+            # wordt wel opnieuw bepaald.
             ctx.state.gold = 42
+            p_gold = ctx.compute_payload()
+            self.assertEqual(inner.call_count, 4)
+            self.assertEqual(p_gold["state"]["gold"], 42)
+
+            # Dag verandert: de simulator rekent tegen de tegenstanders van die dag,
+            # dus de kern wordt opnieuw berekend.
             ctx.state.hour = 3
             ctx.state.day = 5
             ctx.state.add_event("x")
             p = ctx.compute_payload()
-            self.assertEqual(inner.call_count, 4)
+            self.assertEqual(inner.call_count, 8)
             self.assertEqual(p["state"]["gold"], 42)
 
             ctx.state.board[0].tier = "Gold"
             ctx.compute_payload()
-            self.assertEqual(inner.call_count, 8)
+            self.assertEqual(inner.call_count, 12)
 
             ctx.language = "en"
             ctx.compute_payload()
-            self.assertEqual(inner.call_count, 12)
+            self.assertEqual(inner.call_count, 16)
 
             ctx.builds_store.builds = list(ctx.builds_store.builds[:1])
             ctx.compute_payload()
-            self.assertEqual(inner.call_count, 16)
+            self.assertEqual(inner.call_count, 20)
 
     def test_broadcast_pushes_state_before_recompute_is_done(self) -> None:
         ctx = _make_ctx()

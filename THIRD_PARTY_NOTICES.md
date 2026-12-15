@@ -39,8 +39,10 @@ SOFTWARE.
 ## bazaar-companion (idee)
 
 `backend/sim_structured.py` bouwt gevechtseffecten uit de gestructureerde `Abilities`/`Auras` van `GameData.db`
-(trigger / voorwaarde / actie / doel / waarde). Dit idee komt uit **Egecan33/bazaar-companion**
-(<https://github.com/Egecan33/bazaar-companion>, MIT). Er is geen code overgenomen; de implementatie is eigen werk.
+(trigger / voorwaarde / actie / doel / waarde). Ook de waardering van items als "bord met minus bord zonder"
+en het gecombineerde aankoopplan in `backend/optimizer.py` (HOME-208) zijn geïnspireerd op `src/advisor.mjs`
+en `src/view.mjs` van **Egecan33/bazaar-companion** (<https://github.com/Egecan33/bazaar-companion>, MIT).
+Er is geen code overgenomen; de implementatie is eigen werk.
 
 `backend/shop_advice.py` gebruikt dezelfde ideeën als `src/model.mjs` (`rerollAdvice`, `rankSell`,
 `sellPlays`, `rankEnchant`) uit **Egecan33/bazaar-companion** (<https://github.com/Egecan33/bazaar-companion>, MIT):
