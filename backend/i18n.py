@@ -202,6 +202,7 @@ NL: dict[str, str] = {
     "enc.generic": "Algemene shop / encounter keuze",
     "enc.win_low": "⚠️ Lage slaagkans ({pct}%) tegen {monster}",
     "enc.win_high": "Hoge slaagkans ({pct}%) tegen {monster}",
+    "enc.sim_unsupported": "⚠️ Slaagkans is een ondergrens: {n} effect(en) niet gesimuleerd",
     # --- Optimizer: upgrade / transform ---
     "spec.leftmost": "meest linkse",
     "spec.passive": "passief",
@@ -420,6 +421,7 @@ EN: dict[str, str] = {
     "enc.generic": "Generic shop / encounter choice",
     "enc.win_low": "⚠️ Low win chance ({pct}%) against {monster}",
     "enc.win_high": "High win chance ({pct}%) against {monster}",
+    "enc.sim_unsupported": "⚠️ Win chance is a lower bound: {n} effect(s) not simulated",
     # --- Optimizer: upgrade / transform ---
     "spec.leftmost": "leftmost",
     "spec.passive": "passive",

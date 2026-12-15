@@ -2249,6 +2249,10 @@ def recommend_encounters(
                 reasons.insert(0, tr("enc.win_low", pct=pct, monster=win["monster"]))
             elif wr >= WIN_HIGH:
                 reasons.append(tr("enc.win_high", pct=pct, monster=win["monster"]))
+            n_unsup = len(win.get("unsupported_effects") or {})
+            if n_unsup:
+                # Niet-gesimuleerde effecten onderschatten de speler: toon dat expliciet
+                reasons.insert(0, tr("enc.sim_unsupported", n=n_unsup))
 
         if not reasons:
             reasons.append(enc.description or tr("enc.generic"))
@@ -2275,6 +2279,7 @@ def recommend_encounters(
                 "win_ci_low": win["ci_low"] if win else None,
                 "win_ci_high": win["ci_high"] if win else None,
                 "win_sim": win,
+                "win_unsupported": dict(win.get("unsupported_effects") or {}) if win else {},
             }
         )
 
