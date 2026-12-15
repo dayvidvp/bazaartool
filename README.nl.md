@@ -1,5 +1,7 @@
 # Bazaar Helper
 
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
+
 *[English version](README.md)*
 
 Lokale companion app voor **The Bazaar** met een always-on-top **in-game overlay** én een uitgebreid **2e-scherm dashboard**:
@@ -41,4 +43,10 @@ Open daarna `http://127.0.0.1:8765` (of `http://127.0.0.1:8765/overlay`) in je b
 
 ## Licenties / Derden
 
-Direct Memory instrumentation (`capture_mono_agent.js`) en bijbehorende merge-/overlay-patronen zijn gebaseerd op [hearn1/bazaar_coach](https://github.com/hearn1/bazaar_coach) (MIT License); zie [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Bazaar Helper valt onder de **[PolyForm Noncommercial License 1.0.0](LICENSE)**. Je mag het gebruiken, aanpassen en delen voor persoonlijk en ander niet-commercieel gebruik; **commercieel gebruik is niet toegestaan**. Zie [LICENSE](LICENSE) en [NOTICE](NOTICE) voor de volledige voorwaarden.
+
+Als je Bazaar Helper aanpast of forkt, moet je:
+- de licentie en [NOTICE](NOTICE) meeleveren bij je verspreiding, en
+- zichtbaar vermelden dat het gebaseerd is op de oorspronkelijke repo, [dayvidvp/bazaartool](https://github.com/dayvidvp/bazaartool), in je README en — als je versie een UI heeft — in het info-/versievenster.
+
+Direct Memory instrumentation (`capture_mono_agent.js`) en bijbehorende merge-/overlay-patronen zijn gebaseerd op [hearn1/bazaar_coach](https://github.com/hearn1/bazaar_coach) (MIT License); zie [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (blijft ongewijzigd).
