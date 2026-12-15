@@ -68,6 +68,23 @@ SELF_CHARGE_POWER_BONUS = 3.0  # was 9.0
 OFFER_UPGRADE_BONUS = 12.0  # was 28.0
 OFFER_UPGRADE_DELTA_FLOOR = 4.0  # was 10.0
 
+# Fase- en economie-bewustzijn (HOME-210): vroeg in de run telt het bord van
+# vandaag (tempo en inkomsten), laat tellen scaling en de eindbuild. Meta-builds
+# wegen minder zwaar naarmate het bord verder van die build af staat of de build
+# niet meer haalbaar is; de gesimuleerde winstkans blijft leidend.
+PHASE_EARLY_MAX_DAY = 4
+PHASE_LATE_MIN_DAY = 8
+LEVEL_LATE = 10  # power spike op level 10; level 13 is de laatste
+LEVEL_MID = 7  # power spike op level 4 en 7
+EARLY_TEMPO_BONUS = 5.0
+LATE_SCALING_BONUS = 5.0
+ECONOMY_EARLY_BONUS = 8.0
+ECONOMY_MID_BONUS = 4.0
+ECONOMY_LATE_PENALTY = 2.0
+GOLD_TIER_UNAVAILABLE_PENALTY = 8.0
+SLOW_BOARD_AFTER_DAY = 6  # na dag 6 is een traag bord een echt probleem
+SLOW_BOARD_FIRST_FIRE_MS = 5000.0  # eerste item vuurt pas na 5 seconden
+
 # Aangenomen winkelprijzen per tier (x het aantal slots: Small=1, Medium=2, Large=3).
 _TIER_PRICE_MULTIPLIER: dict[str, int] = {
     "Bronze": 1,
@@ -241,6 +258,168 @@ def _build_meta_counts(builds: list[dict[str, Any]] | None) -> dict[str, int]:
         for tid in b.get("item_ids") or []:
             counts[tid] = counts.get(tid, 0) + 1
     return counts
+
+
+def run_phase(day: int = 1, level: int | None = None) -> str:
+    """Runfase: ``early`` (dagen 1-4), ``mid`` (5-7) of ``late`` (vanaf dag 8 / level 10)."""
+    d = max(1, int(day or 1))
+    lv = int(level) if level is not None else None
+    if d >= PHASE_LATE_MIN_DAY or (lv is not None and lv >= LEVEL_LATE):
+        return "late"
+    if d <= PHASE_EARLY_MAX_DAY and (lv is None or lv < LEVEL_MID):
+        return "early"
+    return "mid"
+
+
+def _is_income_card(card: CardItem) -> bool:
+    """Inkomsten-/economie-item (goud, Income, Spare Change, Value-handel) uit de speldata."""
+    tags = set(card.tags) | set(card.hidden_tags)
+    text = " ".join(card.tooltips).lower()
+    if "Income" in tags or "Gold" in tags:
+        return True
+    if any(k in text for k in ("income", "spare change", "sells for gold")):
+        return True
+    # Niet-gevechtsitems met een economische waarde (goud/Value/sell) tellen als
+    # inkomsten-item; gevechtsitems met EconomyReference (bv. Value-scaling) niet.
+    if card.is_combat_item:
+        return False
+    return bool(tags & {"EconomyReference", "Value"}) or "value" in text or "sell" in text
+
+
+def _economy_points(card: CardItem, day: int = 1, level: int | None = None) -> float:
+    """Heuristische waarde van een inkomsten-item in deze runfase."""
+    if not _is_income_card(card):
+        return 0.0
+    phase = run_phase(day, level)
+    if phase == "early":
+        return ECONOMY_EARLY_BONUS
+    if phase == "mid":
+        return ECONOMY_MID_BONUS
+    return 0.0
+
+
+def _shop_tier_chance(gamedata: GameData | None, day: int, tier: str) -> float | None:
+    if gamedata is None:
+        return None
+    getter = getattr(gamedata, "shop_tier_chance", None)
+    if getter is None:
+        return None
+    try:
+        return getter(day, tier)
+    except Exception:  # noqa: BLE001 - speldata-tabel mag ontbreken
+        return None
+
+
+def _build_weight(
+    build: dict[str, Any],
+    owned_items: list[OwnedItem],
+    gamedata: GameData | None,
+    day: int,
+    phase: str,
+) -> float:
+    """Gewicht (0..1) van een meta-build voor deze run-state.
+
+    * een build die nog niet begonnen is (geen enkel item in bezit) weegt licht:
+      eerst de carry vinden, de build niet forceren;
+    * naarmate het bord minder van de build heeft, daalt het gewicht;
+    * ontbrekende items waarvan de shop-tierkans vandaag nul is (bv. Gold vóór
+      dag 6) maken de build minder haalbaar; laat in de run zakt het gewicht dan
+      extra weg.
+    """
+    item_ids = [tid for tid in (build.get("item_ids") or []) if tid]
+    if not item_ids:
+        return 0.0
+    owned_ids = {o.template_id for o in owned_items}
+    owned_hits = [tid for tid in item_ids if tid in owned_ids]
+    missing = [tid for tid in item_ids if tid not in owned_ids]
+    owned_frac = len(owned_hits) / len(item_ids)
+
+    reach_scores: list[float] = []
+    for tid in missing:
+        card = gamedata.get_item(tid) if gamedata is not None else None
+        tier = card.starting_tier if card is not None else "Bronze"
+        chance = _shop_tier_chance(gamedata, day, tier)
+        if chance is None:
+            reach_scores.append(0.6 if phase != "late" else 0.3)
+        elif chance <= 0.0:
+            reach_scores.append(0.0)
+        else:
+            reach_scores.append(min(1.0, 0.4 + chance))
+    reach = (sum(reach_scores) / len(reach_scores)) if reach_scores else 1.0
+    coverage = (len(owned_hits) + sum(reach_scores)) / len(item_ids)
+
+    if not owned_hits:
+        base = {"early": 0.25, "mid": 0.15, "late": 0.0}[phase]
+        return round(max(0.0, min(1.0, base * coverage)), 3)
+
+    # Vroeg: alleen een build die al (bijna) compleet is telt vol; een half
+    # opgebouwde build mag het bord van vandaag niet domineren. Later telt de
+    # eindbuild zwaarder, zolang de ontbrekende items nog haalbaar zijn.
+    if phase == "early":
+        base = owned_frac ** 2
+    elif phase == "mid":
+        base = 0.5 + 0.5 * owned_frac
+    else:
+        base = 0.4 + 0.6 * owned_frac
+    weight = base * (0.5 + 0.5 * coverage)
+    if phase == "late" and coverage < 0.5:
+        weight *= 0.5
+    return round(max(0.0, min(1.0, weight)), 3)
+
+
+def _weighted_meta_counts(
+    builds: list[dict[str, Any]] | None,
+    owned_items: list[OwnedItem],
+    gamedata: GameData | None,
+    day: int = 1,
+    level: int | None = None,
+) -> dict[str, float]:
+    """Meta-tellingen gewogen per build op basis van huidig bord, dag en haalbaarheid."""
+    counts: dict[str, float] = {}
+    if not builds:
+        return counts
+    phase = run_phase(day, level)
+    for b in builds:
+        weight = _build_weight(b, owned_items, gamedata, day, phase)
+        if weight <= 0.0:
+            continue
+        for tid in b.get("item_ids") or []:
+            counts[tid] = counts.get(tid, 0.0) + weight
+    return counts
+
+
+def _card_first_fire_ms(owned: OwnedItem, card: CardItem) -> float | None:
+    if not card.is_combat_item:
+        return None
+    attrs = (
+        card.tier_attributes.get(owned.tier)
+        or card.tier_attributes.get(card.starting_tier)
+        or {}
+    )
+    cooldown = attrs.get("CooldownMax")
+    try:
+        ms = float(cooldown) if cooldown is not None else 0.0
+    except (TypeError, ValueError):
+        ms = 0.0
+    if ms <= 0.0:
+        ms = float(card.cooldown_ms or 0)
+    return ms if ms > 0.0 else None
+
+
+def first_fire_ms(order: list[tuple[OwnedItem, CardItem]]) -> float | None:
+    """Geschatte tijd tot het eerste combat-item vuurt (laagste cooldown op het bord)."""
+    times = [ms for o, c in order if (ms := _card_first_fire_ms(o, c)) is not None]
+    return min(times) if times else None
+
+
+def slow_board_ms(order: list[tuple[OwnedItem, CardItem]], day: int) -> float | None:
+    """Geeft de eerste-vertrektijd als het bord na dag 6 te traag is (>= 5 s), anders None."""
+    if int(day or 1) <= SLOW_BOARD_AFTER_DAY:
+        return None
+    ms = first_fire_ms(order)
+    if ms is not None and ms >= SLOW_BOARD_FIRST_FIRE_MS:
+        return ms
+    return None
 
 
 # Punten per enchantment; Shiny en Radiant hangen van de kaart af en staan in
@@ -1650,9 +1829,11 @@ def optimize_placement(
     sim_budget_ms: float = SIM_BOARD_BUDGET_MS,
     use_sim: bool = True,
     sim_meta: dict[str, Any] | None = None,
+    level: int | None = None,
 ) -> dict[str, Any]:
     if sim_meta is not None:
         sim_meta.clear()
+    phase = run_phase(day, level)
     pairs: list[tuple[OwnedItem, CardItem]] = []
     for o in owned_items:
         card = gamedata.get_effective_item(o.template_id, o.enchantment)
@@ -1679,9 +1860,12 @@ def optimize_placement(
             "win_chance": None,
             "win_chance_delta": None,
             "sim_coverage": None,
+            "phase": phase,
+            "first_fire_ms": None,
+            "slow_board": False,
         }
 
-    meta_counts = _build_meta_counts(builds)
+    meta_counts = _weighted_meta_counts(builds, owned_items, gamedata, day, level)
     ctx = _BoardScoring(meta_counts, pairs, skills)
     current_board_pairs = sorted(
         [(o, c) for o, c in pairs if o.section == "Player"],
@@ -1875,6 +2059,18 @@ def optimize_placement(
             tr("swap.to_stash", to_stash=", ".join(moved_to_stash))
         )
 
+    explanations = _explain_order(
+        best_order,
+        non_combat_stash,
+        skills=skills,
+        slot_effects=slot_effects,
+        slot_starts=best_starts,
+    )
+    first_ms = first_fire_ms(best_order)
+    slow_ms = slow_board_ms(best_order, day)
+    if slow_ms is not None:
+        explanations.append(tr("explain.slow_board", seconds=f"{slow_ms / 1000:.1f}"))
+
     return {
         "score": score_val,
         "current_score": current_score,
@@ -1889,14 +2085,11 @@ def optimize_placement(
         "has_changes": has_changes,
         "board_pool_count": sum(1 for o, _ in pairs if o.section == "Player"),
         "stash_pool_count": sum(1 for o, _ in pairs if o.section == "Storage"),
-        "explanations": _explain_order(
-            best_order,
-            non_combat_stash,
-            skills=skills,
-            slot_effects=slot_effects,
-            slot_starts=best_starts,
-        ),
+        "explanations": explanations,
         "swap_suggestions": swap_suggestions,
+        "phase": phase,
+        "first_fire_ms": None if first_ms is None else round(first_ms),
+        "slow_board": slow_ms is not None,
         **sim_fields,
     }
 
@@ -2013,6 +2206,7 @@ def baseline_placement(
     health: int | None = None,
     sim_budget_ms: float = SIM_BOARD_BUDGET_MS,
     use_sim: bool = True,
+    level: int | None = None,
 ) -> dict[str, Any]:
     """Referentiebord voor ``recommend_offers``/``recommend_skills``: alleen builds van de hero."""
     hero_lower = (hero or "").strip().lower()
@@ -2030,6 +2224,7 @@ def baseline_placement(
         sim_budget_ms=sim_budget_ms,
         use_sim=use_sim,
         sim_meta=sim_meta,
+        level=level,
     )
     result["_win_ci_low"] = sim_meta.get("ci_low")
     result["_win_ci_high"] = sim_meta.get("ci_high")
@@ -2138,9 +2333,12 @@ def recommend_offers(
     health: int | None = None,
     sim_budget_ms: float | None = None,
     use_sim: bool = True,
+    level: int | None = None,
+    gold: int | None = None,
 ) -> list[dict[str, Any]]:
     if not offered_items:
         return []
+    phase = run_phase(day, level)
 
     per_offer_budget = SIM_BOARD_BUDGET_MS
     if sim_budget_ms is not None:
@@ -2169,6 +2367,7 @@ def recommend_offers(
             health=health,
             sim_budget_ms=per_offer_budget,
             use_sim=use_sim,
+            level=level,
         )
     base_score = baseline["score"]
     base_wc = baseline.get("win_chance")
@@ -2187,14 +2386,20 @@ def recommend_offers(
             health=health,
             sim_budget_ms=per_offer_budget,
             use_sim=True,
+            level=level,
         )
         base_wc = fresh_base.get("win_chance")
         base_ci_low = fresh_base.get("_win_ci_low")
         base_ci_high = fresh_base.get("_win_ci_high")
     owned_ids = {o.template_id for o in owned_items}
 
+    build_weights = [
+        _build_weight(b, owned_items, gamedata, day, phase) for b in hero_builds
+    ]
     in_progress_builds = [
-        b for b in hero_builds if any(tid in owned_ids for tid in (b.get("item_ids") or []))
+        (b, w)
+        for b, w in zip(hero_builds, build_weights)
+        if any(tid in owned_ids for tid in (b.get("item_ids") or []))
     ]
 
     results: list[dict[str, Any]] = []
@@ -2209,8 +2414,19 @@ def recommend_offers(
         raw_points = 0.0
         if sim_ench:
             reasons.append(tr("offer.with_enchant", enchantment=sim_ench))
+        income_item = _is_income_card(card)
+        price = offer_price(offer, card)
 
         offer_tier = str(offer.get("tier") or card.starting_tier)
+        tier_chance = _shop_tier_chance(gamedata, day, offer_tier)
+        if offer_tier not in ("Bronze", "Silver") and tier_chance is not None and tier_chance <= 0.0:
+            # De shop-tiertabel uit de speldata: bv. Gold is vóór dag 6 niet te koop.
+            raw_points -= GOLD_TIER_UNAVAILABLE_PENALTY
+            reasons.append(tr("offer.tier_unavailable", tier=offer_tier, day=int(day or 1)))
+        if gold is not None and price > int(gold):
+            raw_points -= 12.0
+            reasons.append(tr("offer.unaffordable", price=price, gold=int(gold)))
+
         preview_items, sim_id, is_upgrade = _apply_offer_to_items(
             owned_items, idx, card, sim_ench, offer_tier
         )
@@ -2232,6 +2448,7 @@ def recommend_offers(
             sim_budget_ms=per_offer_budget,
             use_sim=use_sim,
             sim_meta=sim_meta,
+            level=level,
         )
         delta = with_offer["score"] - base_score
 
@@ -2268,20 +2485,34 @@ def recommend_offers(
                 reasons.append(tr("offer.fits_board", delta=f"{delta:.0f}"))
 
         in_prog_hits = [
-            b for b in in_progress_builds if tid in (b.get("item_ids") or [])
+            (b, w)
+            for b, w in in_progress_builds
+            if tid in (b.get("item_ids") or [])
         ]
-        meta_hits = [b for b in hero_builds if tid in (b.get("item_ids") or [])]
+        meta_hits = [
+            (b, w)
+            for b, w in zip(hero_builds, build_weights)
+            if tid in (b.get("item_ids") or [])
+        ]
 
         if in_prog_hits:
-            raw_points += min(24.0, 12.0 + len(in_prog_hits) * 4.0)
+            base_bonus = min(24.0, 12.0 + len(in_prog_hits) * 4.0)
+            meta_weight = sum(w for _, w in in_prog_hits) / len(in_prog_hits)
+            raw_points += base_bonus * meta_weight
             b_names = ", ".join(
                 (b.get("archetype") or b.get("title") or "Meta Build")
-                for b in in_prog_hits[:2]
+                for b, _ in in_prog_hits[:2]
             )
             reasons.append(tr("offer.meta_in_progress", builds=b_names))
+            if meta_weight < 0.6:
+                reasons.append(tr("offer.meta_weaker", pct=f"{meta_weight * 100:.0f}"))
         elif meta_hits:
-            raw_points += min(12.0, len(meta_hits) * 2.5)
+            base_bonus = min(12.0, len(meta_hits) * 2.5)
+            meta_weight = sum(w for _, w in meta_hits) / len(meta_hits)
+            raw_points += base_bonus * meta_weight
             reasons.append(tr("offer.meta_common", count=len(meta_hits)))
+            if meta_weight < 0.6:
+                reasons.append(tr("offer.meta_weaker", pct=f"{meta_weight * 100:.0f}"))
 
         if hero_clean and card.heroes and hero_clean not in card.heroes and "Common" not in card.heroes:
             raw_points -= 8.0
@@ -2318,11 +2549,38 @@ def recommend_offers(
         if on_new_board and swapped_out:
             reasons.append(tr("offer.replaces", items=", ".join(swapped_out)))
         elif not on_new_board and not is_upgrade:
-            if not card.is_combat_item:
+            if income_item:
+                # Inkomsten-items horen vaak in de stash, maar worden hieronder op
+                # hun economische waarde beoordeeld i.p.v. standaard afgewezen.
+                pass
+            elif not card.is_combat_item:
                 reasons.append(tr("offer.economy_stash"))
             else:
                 raw_points -= 6.0
                 reasons.append(tr("offer.to_stash"))
+
+        if phase == "early":
+            if card.is_combat_item and on_new_board:
+                raw_points += EARLY_TEMPO_BONUS
+                reasons.append(tr("offer.early_tempo"))
+            if income_item:
+                raw_points += _economy_points(card, day, level)
+                reasons.append(tr("offer.income_early"))
+        elif phase == "mid":
+            if income_item:
+                raw_points += _economy_points(card, day, level)
+                reasons.append(tr("offer.income_mid"))
+        else:
+            if card.has_scaling:
+                raw_points += LATE_SCALING_BONUS
+                reasons.append(tr("offer.late_scaling"))
+            if income_item:
+                raw_points -= ECONOMY_LATE_PENALTY
+                reasons.append(tr("offer.income_late"))
+
+        if with_offer.get("slow_board"):
+            first_ms = with_offer.get("first_fire_ms") or 0
+            reasons.append(tr("offer.slow_board", seconds=f"{first_ms / 1000:.1f}"))
 
         heuristic_norm = max(0, min(100, round(32 + raw_points * 1.15)))
         if sim_used:
@@ -2355,10 +2613,13 @@ def recommend_offers(
                 "tooltips": card.tooltips,
                 "source": offer.get("source", "manual"),
                 "confidence": offer.get("confidence", 100.0),
-                "price": offer_price(offer, card),
+                "price": price,
                 "score": norm_score,
                 "synergy_delta": round(delta, 1),
                 "is_upgrade": is_upgrade,
+                "phase": phase,
+                "income_item": income_item,
+                "affordable": None if gold is None else price <= int(gold),
                 "meta_build_count": len(meta_hits),
                 "in_progress_build_count": len(in_prog_hits),
                 "reasons": reasons,
@@ -2427,15 +2688,19 @@ def build_purchase_plan(
     health: int | None = None,
     sim_budget_ms: float = PLAN_SIM_BUDGET_MS,
     use_sim: bool = True,
+    level: int | None = None,
 ) -> dict[str, Any]:
     """Beste aankoopcombinatie binnen het beschikbare goud, als geordend stappenplan.
 
     Elke combinatie van offers wordt op de beste bordplaatsing en gesimuleerde winstkans
     gewaardeerd; daarna worden de stappen zo geordend dat elke aankoop opnieuw gewaardeerd
     wordt. Zonder sim (of met te lage dekking) valt het plan terug op de heuristische score.
+    Vroeg in de run krijgt een inkomsten-item binnen het goudbudget economische waarde;
+    laat in de run verliest het die waarde en beslist de gesimuleerde winstkans.
     """
     if not offered_items:
         return _empty_purchase_plan(gold, use_sim)
+    phase = run_phase(day, level)
 
     hero_clean = (hero or "").strip()
     hero_builds = [
@@ -2455,6 +2720,7 @@ def build_purchase_plan(
             health=health,
             sim_budget_ms=min(SIM_BOARD_BUDGET_MS, max(20.0, sim_budget_ms * 0.4)),
             use_sim=use_sim,
+            level=level,
         )
     base_score = float(baseline.get("score") or 0.0)
     base_wc = baseline.get("win_chance")
@@ -2471,6 +2737,7 @@ def build_purchase_plan(
             health=health,
             sim_budget_ms=min(SIM_BOARD_BUDGET_MS, max(20.0, sim_budget_ms * 0.4)),
             use_sim=True,
+            level=level,
         )
         base_wc = fresh_base.get("win_chance")
     rec_map = {r.get("template_id"): r for r in (recommendations or []) if r.get("template_id")}
@@ -2503,6 +2770,8 @@ def build_purchase_plan(
                 "win_chance": rec.get("win_chance") if rec else None,
                 "sim_coverage": rec.get("sim_coverage") if rec else None,
                 "sim_used": bool(rec.get("sim_used")) if rec else False,
+                "economy_points": _economy_points(card, day, level),
+                "income_item": _is_income_card(card),
             }
         )
     if not cands:
@@ -2536,6 +2805,7 @@ def build_purchase_plan(
             hero=hero,
             sim_budget_ms=budget,
             use_sim=use_sim,
+            level=level,
         )
         c["preview"] = opt
         c["win_chance"] = opt.get("win_chance")
@@ -2607,6 +2877,7 @@ def build_purchase_plan(
                 hero=hero,
                 sim_budget_ms=max(10.0, combo_budget),
                 use_sim=use_sim and combo_budget > 0,
+                level=level,
             )
             wc = opt.get("win_chance")
             cov = opt.get("sim_coverage")
@@ -2618,6 +2889,7 @@ def build_purchase_plan(
                 and cov >= SIM_MIN_COVERAGE
             )
         hdelta = round(float((opt or {}).get("score") or 0.0) - base_score, 4)
+        econ_points = sum(float(cands[i].get("economy_points") or 0.0) for i in bidxs)
         total_delta = None
         if sim_ok and wc is not None and base_wc is not None:
             total_delta = round(wc - base_wc, 4)
@@ -2630,6 +2902,7 @@ def build_purchase_plan(
             "sim_coverage": cov,
             "sim_used": sim_ok,
             "heuristic_delta": hdelta,
+            "economy_points": round(econ_points, 2),
             "total_win_chance_delta": total_delta,
         }
         subset_cache[mask] = res
@@ -2647,25 +2920,37 @@ def build_purchase_plan(
 
     def _rank_key(res: dict[str, Any]) -> tuple[Any, ...]:
         if res["sim_used"]:
+            # Winstkans blijft leidend; economiewaarde telt pas mee bij gelijke
+            # winstkans (bv. een inkomsten-item dat het bord niet sterker maakt).
             return (
                 2,
                 res["win_chance"] if res["win_chance"] is not None else -1.0,
+                float(res.get("economy_points") or 0.0),
                 res["heuristic_delta"],
                 -res["cost"],
                 -len(res["indices"]),
             )
-        return (1, res["heuristic_delta"], 0.0, -res["cost"], -len(res["indices"]))
+        return (
+            1,
+            res["heuristic_delta"] + float(res.get("economy_points") or 0.0),
+            float(res.get("economy_points") or 0.0),
+            -res["cost"],
+            -len(res["indices"]),
+        )
 
     positive = []
     for res in subset_cache.values():
+        econ_points = float(res.get("economy_points") or 0.0)
         if res["sim_used"]:
-            if (
-                res["win_chance"] is not None
-                and base_wc is not None
-                and res["win_chance"] > base_wc + 1e-9
-            ):
+            wc = res["win_chance"]
+            if wc is None or base_wc is None:
+                continue
+            if wc > base_wc + 1e-9:
                 positive.append(res)
-        elif res["heuristic_delta"] > 1e-9:
+            elif econ_points > 0 and wc >= base_wc - 1e-9:
+                # Vroeg in de run: inkomsten-item binnen budget en bord blijft gelijk.
+                positive.append(res)
+        elif res["heuristic_delta"] > 1e-9 or econ_points > 0:
             positive.append(res)
     if not positive:
         plan = _empty_purchase_plan(gold, use_sim)
@@ -2735,6 +3020,8 @@ def build_purchase_plan(
             reasons.append(tr("plan.place", item=c["card"].title, slot=slot_start + 1))
         if to_stash:
             reasons.append(tr("plan.replace", items=", ".join(to_stash)))
+        if c.get("economy_points", 0) > 0:
+            reasons.append(tr("plan.economy_gain"))
         if total_delta is not None and wc is not None:
             reasons.append(
                 tr(
@@ -2763,6 +3050,8 @@ def build_purchase_plan(
                 "win_chance_step_delta": step_delta,
                 "sim_coverage": res["sim_coverage"],
                 "sim_used": res["sim_used"],
+                "income_item": bool(c.get("income_item")),
+                "economy_points": c.get("economy_points", 0.0),
                 "reasons": reasons,
             }
         )
@@ -2793,10 +3082,15 @@ def build_purchase_plan(
                 delta=f"{best['total_win_chance_delta'] * 100:+.1f}",
             )
         ]
-    elif best["heuristic_delta"] > 0:
+    elif best["heuristic_delta"] > 0 or best.get("economy_points", 0) > 0:
         plan["reasons"] = [
             tr("plan.summary_score", count=len(steps), cost=plan["total_cost"], delta=f"{best['heuristic_delta']:.1f}")
         ]
+    if best.get("economy_points", 0) > 0:
+        plan["reasons"].append(tr("plan.economy_gain"))
+    if best["opt"].get("slow_board"):
+        first_ms = best["opt"].get("first_fire_ms") or 0
+        plan["reasons"].append(tr("explain.slow_board", seconds=f"{first_ms / 1000:.1f}"))
     return plan
 
 
