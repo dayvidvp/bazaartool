@@ -87,6 +87,52 @@ class TestOfferRankingOnSim(unittest.TestCase):
             self.assertGreaterEqual(r["sim_coverage"], 0.5)
             self.assertLessEqual(r["sim_coverage"], 1.0)
 
+    def test_duplicate_offer_simulates_existing_item_one_tier_higher(self) -> None:
+        slingshot = self.gd.get_item_by_title("Slingshot")
+        assert slingshot is not None
+        owned = [_owned(self.gd, "base", "Slingshot", socket=2, tier="Bronze")]
+        offers = [_offer(slingshot)]
+        with mock.patch.object(
+            sim_eval, "evaluate_board", side_effect=lambda p, g, d, **k: _board_eval(0.80, d)
+        ):
+            recs = recommend_offers("Vanessa", owned, offers, [], self.gd, max_slots=4, day=2)
+        self.assertEqual(len(recs), 1)
+        rec = recs[0]
+        self.assertTrue(rec["is_upgrade"])
+        self.assertIsInstance(rec["score"], int)
+        board = rec["preview_board"]["recommended_board"]
+        # Eén bestaand item op Silver op dezelfde plek, niet een extra Bronze kopie.
+        self.assertEqual(len(board), 1)
+        self.assertEqual(board[0]["instance_id"], "base")
+        self.assertEqual(board[0]["tier"], "Silver")
+        self.assertEqual(board[0]["socket"], 2)
+
+    def test_tied_win_chances_use_heuristic_score_as_tiebreaker(self) -> None:
+        offers = [_offer(self.a), _offer(self.b)]
+        heuristic = recommend_offers("Vanessa", self.owned, offers, [], self.gd, use_sim=False)
+        expected_order = [r["template_id"] for r in heuristic]
+        expected_scores = {r["template_id"]: r["score"] for r in heuristic}
+
+        def saturated(player, gamedata, day, **kwargs):
+            # Beide offers verzadigd op 1.0 met overlappende Wilson-ruis.
+            return sim_eval.BoardEval(
+                win_chance=1.0,
+                ci_low=0.94,
+                ci_high=1.0,
+                day=day,
+                unsupported_effects={},
+                runs=60,
+            )
+
+        with mock.patch.object(sim_eval, "evaluate_board", side_effect=saturated):
+            recs = recommend_offers("Vanessa", self.owned, offers, [], self.gd, day=3)
+
+        self.assertEqual([r["template_id"] for r in recs], expected_order)
+        for rec in recs:
+            self.assertTrue(rec["sim_used"])
+            self.assertIsInstance(rec["score"], int)
+            self.assertEqual(rec["score"], expected_scores[rec["template_id"]])
+
     def test_falls_back_to_heuristic_when_coverage_is_too_low(self) -> None:
         offers = [_offer(self.a), _offer(self.b)]
         expected = recommend_offers("Vanessa", self.owned, offers, [], self.gd, use_sim=False)

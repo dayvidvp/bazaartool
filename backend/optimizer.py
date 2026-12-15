@@ -1649,7 +1649,10 @@ def optimize_placement(
     hero: str = "",
     sim_budget_ms: float = SIM_BOARD_BUDGET_MS,
     use_sim: bool = True,
+    sim_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if sim_meta is not None:
+        sim_meta.clear()
     pairs: list[tuple[OwnedItem, CardItem]] = []
     for o in owned_items:
         card = gamedata.get_effective_item(o.template_id, o.enchantment)
@@ -1822,6 +1825,15 @@ def optimize_placement(
             )
         current_wc = getattr(current_ev, "win_chance", None) if current_ev is not None else None
         sim_fields = _sim_fields(best_ev, best_cov, current_wc)
+        if sim_meta is not None:
+            sim_meta.update(
+                {
+                    "win_chance": getattr(best_ev, "win_chance", None) if best_ev is not None else None,
+                    "ci_low": getattr(best_ev, "ci_low", None) if best_ev is not None else None,
+                    "ci_high": getattr(best_ev, "ci_high", None) if best_ev is not None else None,
+                    "runs": getattr(best_ev, "runs", None) if best_ev is not None else None,
+                }
+            )
 
     board_out: list[dict[str, Any]] = []
     used_slots = 0
@@ -2004,7 +2016,8 @@ def baseline_placement(
 ) -> dict[str, Any]:
     """Referentiebord voor ``recommend_offers``/``recommend_skills``: alleen builds van de hero."""
     hero_lower = (hero or "").strip().lower()
-    return optimize_placement(
+    sim_meta: dict[str, Any] = {}
+    result = optimize_placement(
         owned_items,
         gamedata,
         builds=[b for b in builds if not hero_lower or b.get("hero", "").lower() == hero_lower],
@@ -2016,7 +2029,24 @@ def baseline_placement(
         hero=hero,
         sim_budget_ms=sim_budget_ms,
         use_sim=use_sim,
+        sim_meta=sim_meta,
     )
+    result["_win_ci_low"] = sim_meta.get("ci_low")
+    result["_win_ci_high"] = sim_meta.get("ci_high")
+    return result
+
+
+def _next_tier(tier: str | None) -> str | None:
+    """Volgende tier volgens dezelfde volgorde als ``recommend_upgrades``."""
+    if not tier:
+        return None
+    if tier in NEXT_TIER_MAP:
+        return NEXT_TIER_MAP[tier]
+    if tier in TIER_ORDER:
+        idx = TIER_ORDER.index(tier)
+        if idx + 1 < len(TIER_ORDER):
+            return TIER_ORDER[idx + 1]
+    return None
 
 
 def _offer_sim_item(
@@ -2033,6 +2063,65 @@ def _offer_sim_item(
         section="Storage",
         enchantment=sim_ench,
     )
+
+
+def _apply_offer_to_items(
+    items: list[OwnedItem],
+    offer_idx: int,
+    card: CardItem,
+    sim_ench: str,
+    offer_tier: str | None = None,
+) -> tuple[list[OwnedItem], str, bool]:
+    """Past één offer toe op een kopie van ``items``.
+
+    Een duplicaat van een eigen item wordt samengevoegd tot een tier-upgrade van het
+    bestaande item (zelfde plek, zelfde enchantment), niet als extra exemplaar naast het
+    bord gezet. Geeft de nieuwe itemlijst, het betrokken ``instance_id`` en ``is_upgrade``.
+    """
+    for i, existing in enumerate(items):
+        if existing.template_id != card.id:
+            continue
+        nxt = _next_tier(existing.tier)
+        upgraded = OwnedItem(
+            instance_id=existing.instance_id,
+            template_id=existing.template_id,
+            title=existing.title,
+            size=existing.size,
+            slots=existing.slots,
+            tier=nxt or existing.tier,
+            socket=existing.socket,
+            section=existing.section,
+            enchantment=existing.enchantment,
+        )
+        new_items = list(items)
+        new_items[i] = upgraded
+        return new_items, existing.instance_id, True
+    sim_item = _offer_sim_item(offer_idx, card, sim_ench, offer_tier)
+    return [*items, sim_item], sim_item.instance_id, False
+
+
+def _sim_outcomes_indistinguishable(
+    base_wc: float | None,
+    base_ci: tuple[float | None, float | None],
+    wc: float | None,
+    ci: tuple[float | None, float | None],
+) -> bool:
+    """True als twee winstkansen in elkaars ruis vallen (Wilson-interval van ``sim_eval``).
+
+    Bij verzadiging (bijna 0 of 1) of overlappende intervallen zegt het verschil niets;
+    dan beslist de heuristische score.
+    """
+    if base_wc is None or wc is None:
+        return True
+    if abs(wc - base_wc) < 1e-9:
+        return True
+    if (base_wc <= 0.05 and wc <= 0.05) or (base_wc >= 0.95 and wc >= 0.95):
+        return True
+    b_lo, b_hi = base_ci
+    w_lo, w_hi = ci
+    if None not in (b_lo, b_hi, w_lo, w_hi):
+        return not (b_hi < w_lo or w_hi < b_lo)
+    return False
 
 
 def recommend_offers(
@@ -2083,6 +2172,8 @@ def recommend_offers(
         )
     base_score = baseline["score"]
     base_wc = baseline.get("win_chance")
+    base_ci_low = baseline.get("_win_ci_low")
+    base_ci_high = baseline.get("_win_ci_high")
     if use_sim and base_wc is None:
         fresh_base = baseline_placement(
             hero,
@@ -2098,6 +2189,8 @@ def recommend_offers(
             use_sim=True,
         )
         base_wc = fresh_base.get("win_chance")
+        base_ci_low = fresh_base.get("_win_ci_low")
+        base_ci_high = fresh_base.get("_win_ci_high")
     owned_ids = {o.template_id for o in owned_items}
 
     in_progress_builds = [
@@ -2117,15 +2210,17 @@ def recommend_offers(
         if sim_ench:
             reasons.append(tr("offer.with_enchant", enchantment=sim_ench))
 
-        is_upgrade = tid in owned_ids
+        offer_tier = str(offer.get("tier") or card.starting_tier)
+        preview_items, sim_id, is_upgrade = _apply_offer_to_items(
+            owned_items, idx, card, sim_ench, offer_tier
+        )
         if is_upgrade:
             raw_points += OFFER_UPGRADE_BONUS
             reasons.append(tr("offer.upgrade_owned"))
 
-        offer_tier = str(offer.get("tier") or card.starting_tier)
-        sim_item = _offer_sim_item(idx, card, sim_ench, offer_tier)
+        sim_meta: dict[str, Any] = {}
         with_offer = optimize_placement(
-            owned_items + [sim_item],
+            preview_items,
             gamedata,
             builds=hero_builds,
             max_slots=max_slots,
@@ -2136,6 +2231,7 @@ def recommend_offers(
             hero=hero,
             sim_budget_ms=per_offer_budget,
             use_sim=use_sim,
+            sim_meta=sim_meta,
         )
         delta = with_offer["score"] - base_score
 
@@ -2155,6 +2251,15 @@ def recommend_offers(
             and win_delta is not None
             and cov is not None
             and cov >= SIM_MIN_COVERAGE
+        )
+        sim_tied = bool(
+            sim_used
+            and _sim_outcomes_indistinguishable(
+                base_wc,
+                (base_ci_low, base_ci_high),
+                wc,
+                (sim_meta.get("ci_low"), sim_meta.get("ci_high")),
+            )
         )
         if not sim_used:
             if delta >= 12.0 and not is_upgrade:
@@ -2201,13 +2306,13 @@ def recommend_offers(
                 )
 
         on_new_board = any(
-            it["instance_id"] == sim_item.instance_id
+            it["instance_id"] == sim_id
             for it in with_offer["recommended_board"]
         )
         swapped_out = [
             it["title"]
             for it in with_offer["recommended_stash"]
-            if it["instance_id"] != sim_item.instance_id
+            if it["instance_id"] != sim_id
             and any(b["instance_id"] == it["instance_id"] for b in baseline["recommended_board"])
         ]
         if on_new_board and swapped_out:
@@ -2221,11 +2326,14 @@ def recommend_offers(
 
         heuristic_norm = max(0, min(100, round(32 + raw_points * 1.15)))
         if sim_used:
-            # Winstkans is leidend; de heuristische score breekt alleen (bijna-)gelijke
-            # winstkansen, met een kleine marge zodat 0.1% winstverschil altijd zwaarder telt.
-            sim_score = 50.0 + win_delta * 250.0 + (heuristic_norm - 50.0) * 0.01
-            norm_score = round(max(0.0, min(100.0, sim_score)), 1)
             reasons.append(tr("offer.win_delta", delta=f"{win_delta * 100:+.1f}"))
+            if sim_tied:
+                # Verzadigde of overlappende winstkansen: de handmatige punten zijn de
+                # score en breken de gelijke stand via de sorteersleutel.
+                norm_score = heuristic_norm
+            else:
+                # Winstkans is leidend; ``score`` blijft een geheel getal 0..100.
+                norm_score = max(0, min(100, round(50.0 + win_delta * 250.0)))
         else:
             norm_score = heuristic_norm
             if wc is not None and cov is not None and cov < SIM_MIN_COVERAGE:
@@ -2260,19 +2368,21 @@ def recommend_offers(
                 "sim_coverage": None if cov is None else round(cov, 4),
                 "sim_used": sim_used,
                 "_heuristic_score": heuristic_norm,
+                "_sim_tied": sim_tied,
             }
         )
 
-    results.sort(
-        key=lambda r: (
-            r["score"],
-            1 if r.get("sim_used") else 0,
-            r["win_chance_delta"] if r["win_chance_delta"] is not None else -2.0,
-            r["synergy_delta"],
-            r.get("_heuristic_score", 0),
-        ),
-        reverse=True,
-    )
+    def _offer_sort_key(r: dict[str, Any]) -> tuple[Any, ...]:
+        delta_key = r["win_chance_delta"] if r["win_chance_delta"] is not None else -2.0
+        heuristic = r.get("_heuristic_score", 0)
+        if r.get("sim_used") and not r.get("_sim_tied"):
+            # Winstkans is leidend; bij een gelijk afgeronde score beslist de exacte
+            # delta, daarna pas de heuristische punten.
+            return (r["score"], delta_key, heuristic, r["synergy_delta"], 2)
+        # Zonder sim of binnen de ruis van de winstkans: heuristische score als tiebreaker.
+        return (r["score"], heuristic, delta_key, r["synergy_delta"], 1)
+
+    results.sort(key=_offer_sort_key, reverse=True)
     for rank, r in enumerate(results, start=1):
         r["rank"] = rank
         if rank == 1 and r["score"] >= 55:
@@ -2284,6 +2394,7 @@ def recommend_offers(
         else:
             _set_verdict(r, "verdict.skip", "skip")
         r.pop("_heuristic_score", None)
+        r.pop("_sim_tied", None)
     return results
 
 
@@ -2372,7 +2483,9 @@ def build_purchase_plan(
         if not card:
             continue
         tier = str(offer.get("tier") or card.starting_tier)
-        item = _offer_sim_item(idx, card, sim_ench, tier)
+        preview_items, item_id, is_upgrade = _apply_offer_to_items(
+            owned_items, idx, card, sim_ench, tier
+        )
         price = offer_price(offer, card)
         rec = rec_map.get(tid)
         cands.append(
@@ -2381,7 +2494,10 @@ def build_purchase_plan(
                 "offer": offer,
                 "card": card,
                 "sim_ench": sim_ench,
-                "item": item,
+                "tier": tier,
+                "item_id": item_id,
+                "is_upgrade": is_upgrade,
+                "preview_items": preview_items,
                 "price": price,
                 "preview": rec.get("preview_board") if rec else None,
                 "win_chance": rec.get("win_chance") if rec else None,
@@ -2395,12 +2511,21 @@ def build_purchase_plan(
     def _remaining_ms() -> float:
         return sim_budget_ms - (time.perf_counter() - t0) * 1000.0
 
+    def _items_for(indices: list[int]) -> list[OwnedItem]:
+        items = list(owned_items)
+        for i in indices:
+            c = cands[i]
+            items, _item_id, _is_upgrade = _apply_offer_to_items(
+                items, c["idx"], c["card"], c["sim_ench"], c["tier"]
+            )
+        return items
+
     def _ensure_single(c: dict[str, Any]) -> None:
         if c["preview"] is not None:
             return
         budget = min(SIM_BOARD_BUDGET_MS, max(10.0, _remaining_ms() / max(1, len(cands))))
         opt = optimize_placement(
-            owned_items + [c["item"]],
+            c["preview_items"],
             gamedata,
             builds=hero_builds,
             max_slots=max_slots,
@@ -2471,7 +2596,7 @@ def build_purchase_plan(
                 remaining = max(10.0, _remaining_ms())
                 combo_budget = min(SIM_BOARD_BUDGET_MS, remaining)
             opt = optimize_placement(
-                owned_items + [cands[i]["item"] for i in bidxs],
+                _items_for(bidxs),
                 gamedata,
                 builds=hero_builds,
                 max_slots=max_slots,
@@ -2587,7 +2712,7 @@ def build_purchase_plan(
             (
                 it
                 for it in (opt.get("recommended_board") or [])
-                if it.get("instance_id") == c["item"].instance_id
+                if it.get("instance_id") == c["item_id"]
             ),
             None,
         )
@@ -2597,7 +2722,7 @@ def build_purchase_plan(
             it.get("title", "")
             for it in (opt.get("recommended_stash") or [])
             if str(it.get("instance_id")) in prev_board_ids
-            and it.get("instance_id") != c["item"].instance_id
+            and it.get("instance_id") != c["item_id"]
         ]
         cumulative_cost += c["price"]
         wc = res["win_chance"]
