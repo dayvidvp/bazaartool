@@ -6,6 +6,11 @@ versies volgen [Semantic Versioning](https://semver.org/lang/nl/). De versie zel
 staat in `backend/version.py`; het buildnummer is de korte git-commit-hash.
 De Engelse versie staat in `CHANGELOG.en.md`.
 
+## [Unreleased]
+
+### Opgelost
+- Bord-sockets (absoluut) en optimizer-slots (relatief) worden correct omgezet via `board_offset`, zodat aanbevelingen naar het juiste slot op het bord wijzen (HOME-226).
+
 ## [0.10.0] - 2026-12-15
 
 ### Toegevoegd

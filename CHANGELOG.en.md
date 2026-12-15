@@ -6,6 +6,11 @@ versions follow [Semantic Versioning](https://semver.org/). The version itself
 lives in `backend/version.py`; the build number is the short git commit hash.
 The Dutch version is `CHANGELOG.md`.
 
+## [Unreleased]
+
+### Fixed
+- Board sockets (absolute) and optimizer slots (relative) are now converted correctly via `board_offset`, so recommendations point at the right slot on the board (HOME-226).
+
 ## [0.10.0] - 2026-12-15
 
 ### Added
