@@ -4,7 +4,7 @@ import unittest
 
 from backend.best_choice import best_marks, mark_rect
 from backend.i18n import set_language
-from backend.marker_overlay import draw
+from backend.marker_overlay import ACCENT, BORDER, COLORS, SURFACE, TEXT, draw
 
 SHOP_RECS = [
     {"template_id": "gone", "title": "Weg", "slots": 1, "verdict_level": "best"},
@@ -132,21 +132,101 @@ class TestBestChoice(unittest.TestCase):
         self.assertNotIn("plan", best_marks(done, {"optimization": opt}))
 
     def test_plan_boxes_hug_the_text(self) -> None:
-        # HOME-203: geen vast zwart blok over de hele planrij, alleen een vlakje om de tekst.
+        # HOME-203 / HOME-227: geen vast blok over de hele planrij, alleen rustige kaartjes om de tekst.
         canvas = _FakeCanvas()
         marks = {"frames": [], "banner": [], "plan": {
             "title": "BESTE BORD +2", "grid": 4,
             "items": [{"row": "plan", "socket": 0, "slots": 1, "grid": 4, "text": "a\nblijft", "tone": "skip"}],
         }}
         draw(canvas, marks, 2560, 1440)
-        rects = [c for kind, c, _ in canvas.items if kind == "rect"]
-        self.assertEqual(len(rects), 2)
+        cards = [c for kind, c, kw in canvas.items if kind == "rect" and kw.get("fill") == SURFACE]
+        self.assertEqual(len(cards), 2)
         row_h = round((0.778 - 0.718) * 1440)
-        for x1, y1, x2, y2 in rects:
+        for x1, y1, x2, y2 in cards:
             self.assertLess(y2 - y1, row_h)
-        # De titel staat links van het gecentreerde 4-slots bord, niet van slot 0 op het 10-raster.
-        title_x = next(c[0] for kind, c, kw in canvas.items if kind == "text" and kw["text"].startswith("BESTE"))
-        self.assertGreater(title_x, mark_rect({"row": "plan", "socket": 0, "slots": 1}, 2560, 1440)[0])
+        # De titel is links uitgelijnd met de strook (kopje erboven), niet met slot 0 op het 10-raster.
+        title_box = cards[0]
+        slot_x1 = mark_rect({"row": "plan", "socket": 0, "slots": 1, "grid": 4}, 2560, 1440)[0]
+        self.assertAlmostEqual(title_box[0], slot_x1, delta=1)
+        self.assertGreater(title_box[0], mark_rect({"row": "plan", "socket": 0, "slots": 1}, 2560, 1440)[0])
+
+    def test_draw_restyle_palette_typography_and_no_stars(self) -> None:
+        canvas = _FakeCanvas()
+        marks = {
+            "frames": [
+                {"row": "shop", "socket": 4, "slots": 2, "text": "BESTE ITEM", "tone": "best"},
+                {"row": "board", "socket": 5, "slots": 1, "grid": 10, "text": "NAAR STASH",
+                 "tone": "stash", "inside": True},
+            ],
+            "banner": [{"text": "BESTE SKILL: Rage", "tone": "best"}],
+            "plan": {
+                "title": "BESTE BORD +38.4",
+                "grid": 10,
+                "items": [
+                    {"row": "plan", "socket": 3, "slots": 1, "grid": 10, "text": "Caracal\nblijft", "tone": "skip"},
+                    {"row": "plan", "socket": 4, "slots": 1, "grid": 10, "text": "Axe\nvan plek 1", "tone": "best"},
+                    {"row": "plan", "socket": 5, "slots": 1, "grid": 10, "text": "Squirrel\nuit stash", "tone": "stash"},
+                ],
+            },
+        }
+        draw(canvas, marks, 2560, 1440)
+
+        texts = [kw for kind, _, kw in canvas.items if kind == "text"]
+        # Geen ster-prefixen meer.
+        for kw in texts:
+            self.assertNotIn("★", kw["text"])
+
+        # Alle labels gebruiken --surface + --border (geen felgekleurde rand om tekst).
+        pills = [(c, kw) for kind, c, kw in canvas.items if kind == "rect" and kw.get("fill") == SURFACE]
+        self.assertEqual(len(pills), 7)  # 2 frames + 1 plan-titel + 3 plan-items + 1 banner
+        for _, kw in pills:
+            self.assertEqual(kw["outline"], BORDER)
+
+        # Itemkaders gebruiken hoekmarkeringen (4 lijnen per kader).
+        corners = [kw for kind, _, kw in canvas.items if kind == "line"]
+        self.assertEqual(len(corners), 8)
+        self.assertEqual({kw["fill"] for kw in corners}, {COLORS["best"], COLORS["stash"]})
+
+        # Consistente lettergrootte-schaal: titel > label/item > notitie.
+        by_text = {kw["text"]: kw for kw in texts}
+        self.assertEqual(by_text["BESTE BORD +38.4"]["fill"], ACCENT)
+        self.assertEqual(by_text["Caracal"]["fill"], TEXT)
+        self.assertEqual(by_text["Caracal"]["font"][0], "Segoe UI Semibold")
+        self.assertEqual(by_text["BESTE ITEM"]["font"][0], "Segoe UI")
+        self.assertEqual(by_text["blijft"]["fill"], COLORS["skip"])
+        self.assertEqual(by_text["van plek 1"]["fill"], COLORS["best"])
+        self.assertEqual(by_text["uit stash"]["fill"], COLORS["stash"])
+        title_sz = abs(by_text["BESTE BORD +38.4"]["font"][1])
+        item_sz = abs(by_text["Caracal"]["font"][1])
+        note_sz = abs(by_text["blijft"]["font"][1])
+        self.assertGreater(title_sz, item_sz)
+        self.assertGreater(item_sz, note_sz)
+
+    def test_draw_keeps_labels_inside_window_and_non_overlapping(self) -> None:
+        canvas = _FakeCanvas()
+        marks = {
+            "frames": [
+                {"row": "shop", "socket": 0, "slots": 1, "text": "BESTE ITEM · Overslaan", "tone": "skip"},
+                {"row": "shop", "socket": 1, "slots": 1, "text": "BESTE ITEM · Nog een label", "tone": "best"},
+            ],
+            "banner": [
+                {"text": "BESTE SKILL: Een hele lange skillnaam", "tone": "best"},
+                {"text": "BESTE TEGENSTANDER: Boar · 82% winkans", "tone": "best"},
+            ],
+        }
+        w, h = 1280, 720
+        draw(canvas, marks, w, h)
+        pills = [c for kind, c, kw in canvas.items if kind == "rect" and kw.get("fill") == SURFACE]
+        self.assertEqual(len(pills), 4)
+        for x1, y1, x2, y2 in pills:
+            self.assertGreaterEqual(x1, 0)
+            self.assertGreaterEqual(y1, 0)
+            self.assertLessEqual(x2, w)
+            self.assertLessEqual(y2, h)
+        for i, a in enumerate(pills):
+            for b in pills[i + 1:]:
+                separated = a[2] <= b[0] or a[0] >= b[2] or a[3] <= b[1] or a[1] >= b[3]
+                self.assertTrue(separated, f"Overlappende labels: {a} en {b}")
 
 
 class _FakeCanvas:
@@ -165,6 +245,19 @@ class _FakeCanvas:
     def create_rectangle(self, x1, y1, x2, y2, **kw):
         self.items.append(("rect", (x1, y1, x2, y2), kw))
         return len(self.items) - 1
+
+    def create_line(self, *coords, **kw):
+        self.items.append(("line", coords, kw))
+        return len(self.items) - 1
+
+    def move(self, item: int, dx: float, dy: float) -> None:
+        kind, coords, kw = self.items[item]
+        if kind == "text":
+            x, y = coords
+            self.items[item] = (kind, (x + dx, y + dy), kw)
+        else:
+            shifted = tuple(c + (dx if i % 2 == 0 else dy) for i, c in enumerate(coords))
+            self.items[item] = (kind, shifted, kw)
 
     def bbox(self, item):
         _, (x, y), kw = self.items[item]
