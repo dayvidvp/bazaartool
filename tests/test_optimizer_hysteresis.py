@@ -7,6 +7,7 @@ import unittest
 
 os.environ["BAZAAR_NO_MONO"] = "1"
 
+import isolate_settings  # noqa: F401
 from backend.config import GAME_DATA_DB
 from backend.gamedata import GameData
 from backend.log_watcher import OwnedItem
