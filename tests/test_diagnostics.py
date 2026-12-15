@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+try:
+    import _tmpdir  # noqa: F401
+except ModuleNotFoundError:
+    from tests import _tmpdir  # noqa: F401
+
 import json
 import os
 import sys

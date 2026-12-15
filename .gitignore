@@ -12,6 +12,7 @@ __pycache__/
 data/
 
 # Logs, temp files, OS & editor metadata
+.tmp/
 *.log
 logs/
 *.tmp
