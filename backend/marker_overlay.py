@@ -66,41 +66,41 @@ def _fetch(url: str) -> dict[str, Any] | None:
 
 def draw(canvas: Any, marks: dict[str, Any], width: int, height: int) -> None:
     canvas.delete("all")
-    font = ("Segoe UI", -max(14, height // 60), "bold")
+    font = ("Segoe UI Semibold", -max(11, height // 80))
 
     def label(x: float, y: float, text: str, color: str, anchor: str) -> int:
         item = canvas.create_text(x, y, text=text, fill=color, font=font, anchor=anchor)
         x1, y1, x2, y2 = canvas.bbox(item)
-        back = canvas.create_rectangle(x1 - 10, y1 - 4, x2 + 10, y2 + 4, fill=PANEL, outline=color, width=2)
+        back = canvas.create_rectangle(x1 - 6, y1 - 2, x2 + 6, y2 + 2, fill=PANEL, outline=color, width=1)
         canvas.tag_lower(back, item)
-        return y2 + 4
+        return y2 + 2
 
     for frame in marks.get("frames", []):
         color = COLORS.get(frame.get("tone"), COLORS["best"])
         x1, y1, x2, y2 = mark_rect(frame, width, height)
-        canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=max(4, height // 240))
+        canvas.create_rectangle(x1, y1, x2, y2, outline=color, width=max(2, height // 480))
         if frame.get("inside"):
-            label((x1 + x2) / 2, y2 - height // 45, frame["text"], color, "s")
+            label((x1 + x2) / 2, y2 - height // 90, frame["text"], color, "s")
         else:
-            label((x1 + x2) / 2, y1 - height // 90, f"★ {frame['text']}", color, "s")
+            label((x1 + x2) / 2, y1 - height // 180, f"★ {frame['text']}", color, "s")
 
     plan = marks.get("plan")
     if plan:
-        small = ("Segoe UI", -max(11, height // 100), "bold")
+        small = ("Segoe UI Semibold", -max(9, height // 120))
         for item in plan["items"]:
             color = COLORS[item["tone"]]
             x1, y1, x2, y2 = mark_rect(item, width, height)
-            canvas.create_rectangle(x1 + 2, y1, x2 - 2, y2, fill=PANEL, outline=color, width=2)
+            canvas.create_rectangle(x1 + 2, y1, x2 - 2, y2, fill=PANEL, outline=color, width=1)
             canvas.create_text(
                 (x1 + x2) / 2, (y1 + y2) / 2, text=item["text"], fill=color, font=small,
                 width=x2 - x1 - 8, justify="center",
             )
         x1, y1, _, y2 = mark_rect({"row": "plan", "socket": 0, "slots": 1}, width, height)
-        label(x1 - 16, (y1 + y2) / 2, plan["title"], COLORS["best"], "e")
+        label(x1 - 10, (y1 + y2) / 2, plan["title"], COLORS["best"], "e")
 
-    y = height * 0.012
+    y = height * 0.008
     for line in marks.get("banner", []):
-        y = label(width / 2, y, f"★ {line['text']}", COLORS.get(line.get("tone"), COLORS["best"]), "n") + 8
+        y = label(width / 2, y, f"★ {line['text']}", COLORS.get(line.get("tone"), COLORS["best"]), "n") + 4
 
 
 def run(host: str, port: int) -> int:
