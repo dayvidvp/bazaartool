@@ -11,11 +11,12 @@ Bazaar Helper: a local Windows companion app for the game **The Bazaar** — a F
 Every change to this repo must go through an issue in **Multica** (self-hosted, workspace `Homelab`, project `bazaartool`, issue keys `HOME-…`). Don't change code without a matching issue; create one first if it doesn't exist.
 
 - CLI: `%LOCALAPPDATA%\Programs\@multicadesktop\resources\app.asar.unpacked\resources\bin\multica.exe --profile desktop-192.168.0.2-8090` (workspace via `--workspace-id` / `MULTICA_WORKSPACE_ID`).
-- Developer agents (indeling sinds 2026-12-06):
-  - **Developer (DeepSeek)**: standaard-implementer, maximaal 3 runs tegelijk.
-  - **Developer (Gemini)**: overflow wanneer DeepSeek vol zit; doet ook frontend/UI (`static/`).
+- Developer agents (indeling sinds 2026-12-15):
+  - **Developer (DeepSeek)**: standaard-implementer, maximaal 4 runs tegelijk.
+  - **Developer (Gemini)**: volwaardige tweede implementer, maximaal 4 runs tegelijk; bij voorkeur voor frontend/UI (`static/`).
   - **Developer (Claude)** (Sonnet): werk waar oordeel voor nodig is — architectuur, lastige refactors.
   - **Senior Developer (lokaal)** (Opus) en **Principal Developer (lokaal)** (Fable): alleen voor escalatie.
+  - **Reviewer (lokaal)**: reviewt PR's automatisch.
 - Split work into sub-issues with `--parent`, `--stage` and `--blocked-by`, so that parallel tasks never touch the same files (typical split: backend Python vs `static/`, or a new module vs existing ones). Complex/architectural work goes to **Developer (Claude)**; if that gets stuck, escalate to **Senior Developer (lokaal)**.
 
 ## Commands
@@ -33,6 +34,7 @@ All Python runs from the project venv (`.venv`, created by `start.bat` on first 
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 .\.venv\Scripts\python.exe -m unittest tests.test_core
 .\.venv\Scripts\python.exe -m unittest tests.test_core.TestBazaarHelper.test_01_gamedata_loads_and_parses_positional_rules
+# tijdelijke testbestanden komen in <repo>/.tmp (via tests/_tmpdir.py, HOME-218), zodat sandbox-agents de tests kunnen draaien
 
 # Rebuild the native launcher "Bazaar Helper.exe" (uses Windows' built-in csc.exe, .NET Framework 4.x)
 launcher\build_launcher.bat
