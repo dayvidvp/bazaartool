@@ -67,13 +67,17 @@ def _fetch(url: str) -> dict[str, Any] | None:
 def draw(canvas: Any, marks: dict[str, Any], width: int, height: int) -> None:
     canvas.delete("all")
     font = ("Segoe UI Semibold", -max(11, height // 80))
+    small = ("Segoe UI Semibold", -max(9, height // 120))
 
-    def label(x: float, y: float, text: str, color: str, anchor: str) -> int:
-        item = canvas.create_text(x, y, text=text, fill=color, font=font, anchor=anchor)
+    def label(x: float, y: float, text: str, color: str, anchor: str, **opts: Any) -> int:
+        """Tekst met een strak, dun omrand vlakje er net omheen (geen vaste blokken)."""
+        item = canvas.create_text(
+            x, y, text=text, fill=color, font=opts.pop("font", font), anchor=anchor, **opts
+        )
         x1, y1, x2, y2 = canvas.bbox(item)
-        back = canvas.create_rectangle(x1 - 6, y1 - 2, x2 + 6, y2 + 2, fill=PANEL, outline=color, width=1)
+        back = canvas.create_rectangle(x1 - 4, y1 - 1, x2 + 4, y2 + 1, fill=PANEL, outline=color, width=1)
         canvas.tag_lower(back, item)
-        return y2 + 2
+        return y2 + 1
 
     for frame in marks.get("frames", []):
         color = COLORS.get(frame.get("tone"), COLORS["best"])
@@ -86,17 +90,16 @@ def draw(canvas: Any, marks: dict[str, Any], width: int, height: int) -> None:
 
     plan = marks.get("plan")
     if plan:
-        small = ("Segoe UI Semibold", -max(9, height // 120))
         for item in plan["items"]:
-            color = COLORS[item["tone"]]
-            x1, y1, x2, y2 = mark_rect(item, width, height)
-            canvas.create_rectangle(x1 + 2, y1, x2 - 2, y2, fill=PANEL, outline=color, width=1)
-            canvas.create_text(
-                (x1 + x2) / 2, (y1 + y2) / 2, text=item["text"], fill=color, font=small,
-                width=x2 - x1 - 8, justify="center",
+            x1, y1, x2, _ = mark_rect(item, width, height)
+            label(
+                (x1 + x2) / 2, y1 + height // 360, item["text"], COLORS[item["tone"]], "n",
+                font=small, width=x2 - x1 - 12, justify="center",
             )
-        x1, y1, _, y2 = mark_rect({"row": "plan", "socket": 0, "slots": 1}, width, height)
-        label(x1 - 10, (y1 + y2) / 2, plan["title"], COLORS["best"], "e")
+        x1, y1, _, _ = mark_rect(
+            {"row": "plan", "socket": 0, "slots": 1, "grid": plan.get("grid")}, width, height
+        )
+        label(x1 - 8, y1 + height // 360, plan["title"], COLORS["best"], "ne", font=small)
 
     y = height * 0.008
     for line in marks.get("banner", []):

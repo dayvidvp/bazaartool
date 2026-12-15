@@ -1,7 +1,8 @@
 """Welke beste keuzes markeren we op het spelscherm, en waar (HOME-195).
 
-Posities volgen het 10-slots raster van het spel. Winkel en bord delen dat raster;
-de maten zijn fracties van de spelhoogte en horizontaal gecentreerd. Kaarten
+Posities volgen het slotraster van het spel; de maten zijn fracties van de
+spelhoogte en horizontaal gecentreerd. De winkel gebruikt het 10-slots raster, het
+bord is gecentreerd op het aantal vrijgespeelde slots (4/6/8/10, HOME-203). Kaarten
 zonder bekende socket (OCR/handmatig) en skills/encounters krijgen geen kader
 maar een regel in de banner: hun plek op het scherm is niet bekend.
 
@@ -16,6 +17,7 @@ from typing import Any
 from .i18n import tr
 
 SLOT_W = 0.0979
+GRID = 10
 # "plan" valt over de levensbalk; tijdens een gevecht blijft de strook daarom weg.
 ROW_Y = {"shop": (0.308, 0.500), "board": (0.517, 0.712), "plan": (0.718, 0.778)}
 _COMBAT_TYPES = ("CombatEncounter", "PvpEncounter")
@@ -32,9 +34,21 @@ _NO_PLAN_PHASES = (
 def mark_rect(mark: dict[str, Any], width: int, height: int) -> tuple[int, int, int, int]:
     """(x1, y1, x2, y2) van een kader binnen een spelvenster van ``width`` x ``height``."""
     pitch = SLOT_W * height
-    x1 = width / 2 + (mark["socket"] - 5) * pitch
+    grid = mark.get("grid") or GRID
+    x1 = width / 2 + (mark["socket"] - grid / 2) * pitch
     y1, y2 = ROW_Y[mark["row"]]
     return round(x1), round(y1 * height), round(x1 + mark["slots"] * pitch), round(y2 * height)
+
+
+def _board_grid(state: dict[str, Any], target: list[dict[str, Any]] = ()) -> int:
+    """Aantal bordslots waarop het spel de bordrij centreert (startborden < 10)."""
+    grid = state.get("max_board_slots") or GRID
+    for o in state.get("board") or []:
+        if isinstance(o.get("socket"), int):
+            grid = max(grid, o["socket"] + (o.get("slots") or 1))
+    for t in target:
+        grid = max(grid, t["slot_start"] + (t.get("slots") or 1))
+    return max(1, min(GRID, grid))
 
 
 def _tone(rec: dict[str, Any]) -> str:
@@ -84,9 +98,12 @@ def _board_plan(state: dict[str, Any], opt: dict[str, Any]) -> tuple[dict | None
              "text": f"{t.get('title', '')}\n{note}", "tone": tone}
         )
 
+    grid = _board_grid(state, target)
+    for item in items:
+        item["grid"] = grid
     kept = {t.get("instance_id") for t in target}
     leaving = [
-        {"row": "board", "socket": o["socket"], "slots": o.get("slots") or 1,
+        {"row": "board", "socket": o["socket"], "slots": o.get("slots") or 1, "grid": grid,
          "text": tr("marks.to_stash"), "tone": "stash", "inside": True}
         for iid, o in board.items()
         if iid not in kept
@@ -95,7 +112,7 @@ def _board_plan(state: dict[str, Any], opt: dict[str, Any]) -> tuple[dict | None
     if not leaving and all(item["tone"] == "skip" for item in items):
         return None, []
     title = tr("marks.plan_title", delta=f"{opt['score_delta']:g}")
-    return {"title": title, "items": items}, leaving
+    return {"title": title, "grid": grid, "items": items}, leaving
 
 
 def best_marks(state: dict[str, Any], recs: dict[str, Any]) -> dict[str, Any]:
@@ -139,7 +156,7 @@ def best_marks(state: dict[str, Any], recs: dict[str, Any]) -> dict[str, Any]:
         if owned:
             frames.append(
                 {"row": "board", "socket": owned["socket"], "slots": owned.get("slots") or 1,
-                 "text": tr("marks.best_target"), "tone": _tone(top)}
+                 "grid": _board_grid(state), "text": tr("marks.best_target"), "tone": _tone(top)}
             )
         elif top.get("title"):
             banner.append(_line("marks.target_line", top))
