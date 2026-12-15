@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+try:
+    import _tmpdir  # noqa: F401
+except ModuleNotFoundError:
+    from tests import _tmpdir  # noqa: F401
+
 import io
 import itertools
 import json
@@ -19,13 +24,13 @@ from backend import sim_validation as sv  # noqa: E402
 from backend.gamedata import CardItem  # noqa: E402
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "combat_fights.json"
-_TMP_ROOT = Path(__file__).resolve().parent.parent / ".test_tmp"
+_TMP_ROOT = _tmpdir.TMP_DIR
 _TMP_COUNTER = itertools.count()
 
 
 @contextmanager
 def temp_dir():
-    """Tijdelijke map binnen de werkmap, met overgeërfde rechten (geen tempfile-ACL)."""
+    """Tijdelijke map binnen ``.tmp``, met overgeërfde rechten (geen tempfile-ACL)."""
     _TMP_ROOT.mkdir(exist_ok=True)
     path = _TMP_ROOT / f"simval-{os.getpid()}-{next(_TMP_COUNTER)}"
     path.mkdir()
@@ -33,10 +38,6 @@ def temp_dir():
         yield path
     finally:
         shutil.rmtree(path, ignore_errors=True)
-        try:
-            _TMP_ROOT.rmdir()
-        except OSError:
-            pass
 
 
 def card(cid: str, title: str, tooltips: list[str], attrs: dict, *, tags=(), slots=1) -> CardItem:
