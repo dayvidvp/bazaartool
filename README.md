@@ -1,5 +1,7 @@
 # Bazaar Helper
 
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
+
 *[Nederlandse versie (Dutch)](README.nl.md)*
 
 A local Windows companion app for **[The Bazaar](https://www.playthebazaar.com/)**. It reads your live run (hero, gold, board, stash, skills and the choices on offer) and tells you **what to pick** and **how to order your board**, through two views:
@@ -275,4 +277,10 @@ data/       Runtime files (not in git)
 
 ## Licenses / Third-Party Notices
 
-The Direct Memory instrumentation (`capture_mono_agent.js`) and the related merge and overlay patterns are based on [hearn1/bazaar_coach](https://github.com/hearn1/bazaar_coach) (MIT License); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Bazaar Helper is licensed under the **[PolyForm Noncommercial License 1.0.0](LICENSE)**. You may use, modify and share it for personal and other noncommercial purposes; **commercial use is not permitted**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for the full terms.
+
+If you modify or fork Bazaar Helper, you must:
+- include the license and [NOTICE](NOTICE) with your distribution, and
+- visibly credit the original repository, [dayvidvp/bazaartool](https://github.com/dayvidvp/bazaartool), in your README and — if your version has a UI — in its info/version screen.
+
+The Direct Memory instrumentation (`capture_mono_agent.js`) and the related merge and overlay patterns are based on [hearn1/bazaar_coach](https://github.com/hearn1/bazaar_coach) (MIT License); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (unchanged).
