@@ -97,7 +97,8 @@ def draw(canvas: Any, marks: dict[str, Any], width: int, height: int) -> None:
                 font=small, width=x2 - x1 - 12, justify="center",
             )
         x1, y1, _, _ = mark_rect(
-            {"row": "plan", "socket": 0, "slots": 1, "grid": plan.get("grid")}, width, height
+            {"row": "plan", "socket": min((i["socket"] for i in plan["items"]), default=0), "slots": 1,
+             "grid": plan.get("grid")}, width, height
         )
         label(x1 - 8, y1 + height // 360, plan["title"], COLORS["best"], "ne", font=small)
 
