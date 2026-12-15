@@ -6,6 +6,20 @@ versions follow [Semantic Versioning](https://semver.org/). The version itself
 lives in `backend/version.py`; the build number is the short git commit hash.
 The Dutch version is `CHANGELOG.md`.
 
+## [0.10.0] - 2026-12-15
+
+### Added
+- Encounter recommendations warn when the win chance is a lower bound because one or more effects are not included in the simulation (HOME-202).
+
+### Changed
+- Combat simulation: self-destroying items (bombs), Spiked Buckler, Shoe Blade and Cooler are now taken into account (HOME-199).
+- Combat simulation: Refractor scaling, Rage build-up and Enraged effects (such as CDR and triggers) are now taken into account (HOME-200).
+- Combat simulation: Flying, Heat/Heated and additional Burn interactions are now taken into account (HOME-201).
+- The overlay is leaner: more compact header, tabs and cards, and fewer borders (HOME-203).
+
+### Fixed
+- The test suite runs independently of your personal settings and a current `Player-prev.log` (HOME-197).
+
 ## [0.9.0] - 2026-12-12
 
 ### Added
