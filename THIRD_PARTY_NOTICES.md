@@ -43,3 +43,8 @@ SOFTWARE.
 en het gecombineerde aankoopplan in `backend/optimizer.py` (HOME-208) zijn geïnspireerd op `src/advisor.mjs`
 en `src/view.mjs` van **Egecan33/bazaar-companion** (<https://github.com/Egecan33/bazaar-companion>, MIT).
 Er is geen code overgenomen; de implementatie is eigen werk.
+
+`backend/shop_advice.py` gebruikt dezelfde ideeën als `src/model.mjs` (`rerollAdvice`, `rankSell`,
+`sellPlays`, `rankEnchant`) uit **Egecan33/bazaar-companion** (<https://github.com/Egecan33/bazaar-companion>, MIT):
+poolafleiding voor reroll, verwachte beste trekking (E[max van N]), verkoopredenen en enchantment-rangschikking.
+De implementatie is eigen werk bovenop `sim_eval`; er is geen JavaScript-code overgenomen.
