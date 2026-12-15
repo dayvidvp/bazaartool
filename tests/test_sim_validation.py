@@ -348,6 +348,41 @@ class TestValidationWithFakeData(unittest.TestCase):
         self.assertEqual(len(limited["cards"]), 1)
         self.assertEqual(len(limited["unsupported"]["effects"]), 1)
 
+    def test_unsupported_section_only_when_present(self):
+        gd = FakeGameData([
+            card("sword", "Sword", ["Deal 20 Damage"], {"CooldownMax": 1000, "DamageAmount": 20}, tags=["Weapon"]),
+        ])
+        fights = [fight_record("s1", player=["sword"], opponent=["sword"], won=True)]
+        report = sv.validate_fights(fights, gd, runs=10, seed=1)
+        self.assertEqual(report["unsupported"], {"fights_with_unsupported": 0, "effects": []})
+        text = sv.report_text(report)
+        self.assertIn("Kalibratie: Brier", text)
+        self.assertNotIn("Niet-ondersteunde effecten", text)
+
+    def test_unsupported_effects_from_simulation_are_aggregated(self):
+        # Injecteer een niet-ondersteund effect in het simulatieresultaat zodat
+        # de test niet afhangt van de actuele effectdekking van de speldata.
+        gd = FakeGameData([
+            card("sword", "Sword", ["Deal 20 Damage"], {"CooldownMax": 1000, "DamageAmount": 20}, tags=["Weapon"]),
+        ])
+        fights = [fight_record("s1", player=["sword"], opponent=["sword"], won=True)]
+        real_simulate = sv.combat_sim.simulate
+
+        def simulate_with_unsupported(*args, **kwargs):
+            res = real_simulate(*args, **kwargs)
+            res.unsupported_effects = {"Proefitem: Doe iets onbekends": 2}
+            return res
+
+        with mock.patch.object(sv.combat_sim, "simulate", side_effect=simulate_with_unsupported):
+            report = sv.validate_fights(fights, gd, runs=10, seed=1)
+        self.assertEqual(report["unsupported"], {
+            "fights_with_unsupported": 1,
+            "effects": [{"effect": "Proefitem: Doe iets onbekends", "fights": 1, "count": 2}],
+        })
+        text = sv.report_text(report)
+        self.assertIn("Niet-ondersteunde effecten (in 1 van 1 gevechten):", text)
+        self.assertIn("1x gevecht / 2x totaal  Proefitem: Doe iets onbekends", text)
+
     def test_skipped_fights_have_reasons(self):
         fights = self.fights + [
             fight_record("no-outcome", player=["sword"], opponent=["claw"], won=None, skip_won_key=True),
@@ -375,6 +410,7 @@ class TestValidationWithFakeData(unittest.TestCase):
         self.assertIn("Kalibratie: Brier", text)
         self.assertIn("Per gevecht:", text)
         self.assertIn("grote afwijking", text)
+        self.assertIn("Niet-ondersteunde effecten", text)
         self.assertIn("Claw: Gain 5 gold", text)
         self.assertIn("geen bekende tegenstander-items", sv.report_text(
             sv.validate_fights([fight_record("x", player=["sword"], opponent=[], won=True)], self.gd)
@@ -433,11 +469,13 @@ class TestRealGameDataFixture(unittest.TestCase):
         self.assertTrue(rows["home211-fixture-2"]["big_error"])
         cards = {(c["side"], c["template_id"]): c for c in report["cards"]}
         self.assertGreaterEqual(cards[("opponent", "e5af5b7c-2e8f-4135-8e14-8d1ea71908de")]["big_error_fights"], 1)
+        # De fixture-items worden sinds HOME-206 volledig gesimuleerd: geen
+        # niet-ondersteunde effecten, dus ook geen sectie in het tekstuele rapport.
         unsup = report["unsupported"]
-        self.assertEqual(unsup["fights_with_unsupported"], 3)
-        effects = {e["effect"]: e for e in unsup["effects"]}
-        self.assertTrue(any(k.startswith("Old Sword: When you sell this") for k in effects))
-        self.assertTrue(any(k.startswith("Harpoon: Destroy a Small item") for k in effects))
+        self.assertEqual(unsup["fights_with_unsupported"], 0)
+        self.assertEqual(unsup["effects"], [])
+        self.assertTrue(all(r["unsupported_count"] == 0 for r in report["rows"]))
+        self.assertNotIn("Niet-ondersteunde effecten", sv.report_text(report))
         # vaste seed = reproduceerbaar rapport
         again = sv.validate_fights(fights, self.gd, runs=50, seed=1)
         self.assertEqual(report, again)
@@ -470,7 +508,7 @@ class TestRealGameDataFixture(unittest.TestCase):
             self.assertEqual(rc, 0)
             text = buf.getvalue()
             self.assertIn("Kalibratie: Brier", text)
-            self.assertIn("Niet-ondersteunde effecten", text)
+            self.assertNotIn("Niet-ondersteunde effecten", text)
             self.assertIn("Overgeslagen:", text)
 
     def test_cli_report_without_store_is_friendly(self):
