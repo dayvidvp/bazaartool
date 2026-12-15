@@ -6,11 +6,13 @@ import heapq
 import itertools
 import random
 import re
+import time
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from typing import Any
 
-from .combat_sim import CombatantSpec, from_monster, simulate
+from . import sim_eval
+from .combat_sim import DEFAULT_PLAYER_HP, CombatantSpec, from_monster, from_run_state, simulate
 from .config import MAX_BOARD_SLOTS
 from .gamedata import (
     CardItem,
@@ -44,6 +46,36 @@ TIER_ORDER = ("Bronze", "Silver", "Gold", "Diamond", "Legendary")
 # unless a new board beats it by more than max(min_delta, rel_delta * prev_score).
 HYSTERESIS_MIN_DELTA: float = 2.0
 HYSTERESIS_REL_DELTA: float = 0.03
+
+# Simulatie (HOME-208): de bordvolgorde, offers en het aankoopplan worden op
+# gesimuleerde winstkans gerangschikt. De heuristiek blijft de kandidaatgenerator,
+# tiebreaker en terugval wanneer de dekking te laag is of het budget op is.
+SIM_ORDER_CANDIDATES = 3  # top-N heuristische bordvolgordes die opnieuw gerangschikt worden
+SIM_ORDER_MARGIN = 0.02  # minimale winstkanswinst om van de heuristiek-beste volgorde af te wijken
+SIM_MIN_COVERAGE = 0.5  # minimaal aandeel gesimuleerde effecten voor een sim-score
+SIM_BOARD_BUDGET_MS = 180.0  # totaal per optimize_placement (kandidaten + huidig bord)
+SIM_ORDER_RUNS = 60  # runs per tegenstander bij bordvolgorde
+SIM_OFFER_TOTAL_BUDGET_MS = 600.0  # totaal voor alle offers van één aanbeveling
+SIM_OFFER_RUNS = 60
+PLAN_SIM_BUDGET_MS = 450.0  # totaal voor het aankoopplan (combinaties)
+PLAN_MAX_COMBOS = 31  # bovengrens aan combinaties dat doorgerekend wordt
+SIM_COVERAGE_THRESHOLD_OFFER = 0.5
+
+# Vaste punten die de simulator nu zelf meerekent (HOME-208): verlaagd, zodat de
+# heuristische score alleen nog als fallback/tiebreaker dient.
+SCALING_POWER_BONUS = 3.0  # was 8.0
+SELF_CHARGE_POWER_BONUS = 3.0  # was 9.0
+OFFER_UPGRADE_BONUS = 12.0  # was 28.0
+OFFER_UPGRADE_DELTA_FLOOR = 4.0  # was 10.0
+
+# Aangenomen winkelprijzen per tier (x het aantal slots: Small=1, Medium=2, Large=3).
+_TIER_PRICE_MULTIPLIER: dict[str, int] = {
+    "Bronze": 1,
+    "Silver": 2,
+    "Gold": 4,
+    "Diamond": 8,
+    "Legendary": 16,
+}
 
 _UPGRADE_TAG_KEYWORDS: tuple[tuple[str, str], ...] = (
     ("weapon", "Weapon"),
@@ -269,9 +301,9 @@ def compute_item_combat_power(
     score += TIER_BONUS.get(owned.tier, 2.0)
 
     if card.has_scaling:
-        score += 8.0
+        score += SCALING_POWER_BONUS
     if card.has_self_charge_trigger:
-        score += 9.0
+        score += SELF_CHARGE_POWER_BONUS
     if "Slow" in card.produces or "Freeze" in card.produces:
         score += 5.0
     if meta_counts:
@@ -1143,7 +1175,7 @@ def _explain_order(
     return notes[:12]
 
 
-def find_best_order(
+def find_top_orders(
     items: list[tuple[OwnedItem, CardItem]],
     meta_counts: dict[str, int] | None = None,
     skills: list[SkillCard] | None = None,
@@ -1151,7 +1183,13 @@ def find_best_order(
     max_slots: int = MAX_BOARD_SLOTS,
     slot_effects: dict[int, str] | None = None,
     ctx: _BoardScoring | None = None,
-) -> tuple[list[tuple[OwnedItem, CardItem]], tuple[float, float, float, float]]:
+    top_n: int = 1,
+) -> list[tuple[list[tuple[OwnedItem, CardItem]], tuple[float, float, float, float]]]:
+    """Beste ``top_n`` verschillende bordvolgordes volgens de heuristiek, aflopend gescoord.
+
+    De zoektocht is identiek aan de vroegere ``find_best_order``; ``top_n=1`` geeft exact
+    hetzelfde resultaat als voorheen.
+    """
     k = len(items)
     has_slot_eff = bool(slot_effects and any(v for v in slot_effects.values()))
 
@@ -1171,17 +1209,33 @@ def find_best_order(
         return score_board_order(cand, meta_counts, skills=skills, ctx=ctx)
 
     if k <= 1:
-        return list(items), _eval(items)
+        return [(list(items), _eval(items))]
+
+    top: list[tuple[float, int, list[tuple[OwnedItem, CardItem]], tuple[float, float, float, float]]] = []
+    seen: set[tuple[str, ...]] = set()
+    seq = 0
+
+    def _offer(cand: list[tuple[OwnedItem, CardItem]]) -> None:
+        nonlocal seq
+        order = list(cand)
+        key = tuple(o.instance_id for o, _ in order)
+        if key in seen:
+            return
+        seen.add(key)
+        sc = _eval(order)
+        seq += 1
+        entry = (sc[0], -seq, order, sc)
+        if len(top) < top_n:
+            top.append(entry)
+            top.sort(key=lambda e: (e[0], e[1]), reverse=True)
+        elif (entry[0], entry[1]) > (top[-1][0], top[-1][1]):
+            top[-1] = entry
+            top.sort(key=lambda e: (e[0], e[1]), reverse=True)
 
     if k <= 6 or (k <= 7 and not fast and not has_slot_eff):
-        best_perm = list(items)
-        best_scores = _eval(best_perm)
         for perm in itertools.permutations(items):
-            sc = _eval(list(perm))
-            if sc[0] > best_scores[0]:
-                best_scores = sc
-                best_perm = list(perm)
-        return best_perm, best_scores
+            _offer(list(perm))
+        return [(entry[2], entry[3]) for entry in top]
 
     rng = random.Random(42)
 
@@ -1200,9 +1254,6 @@ def find_best_order(
         shuffled = list(items)
         rng.shuffle(shuffled)
         candidates.append(shuffled)
-
-    best_order = list(items)
-    best_scores = _eval(best_order)
 
     for cand in candidates:
         cur = list(cand)
@@ -1231,11 +1282,192 @@ def find_best_order(
                         improved = True
                     cur.pop(pos)
                 cur.insert(best_pos, el)
-        if cur_sc[0] > best_scores[0]:
-            best_scores = cur_sc
-            best_order = cur
+        _offer(cur)
 
-    return best_order, best_scores
+    return [(entry[2], entry[3]) for entry in top]
+
+
+def find_best_order(
+    items: list[tuple[OwnedItem, CardItem]],
+    meta_counts: dict[str, int] | None = None,
+    skills: list[SkillCard] | None = None,
+    fast: bool = False,
+    max_slots: int = MAX_BOARD_SLOTS,
+    slot_effects: dict[int, str] | None = None,
+    ctx: _BoardScoring | None = None,
+) -> tuple[list[tuple[OwnedItem, CardItem]], tuple[float, float, float, float]]:
+    return find_top_orders(
+        items,
+        meta_counts=meta_counts,
+        skills=skills,
+        fast=fast,
+        max_slots=max_slots,
+        slot_effects=slot_effects,
+        ctx=ctx,
+        top_n=1,
+    )[0]
+
+
+class _BoardView:
+    """Minimale RunState-achtige view voor ``combat_sim.from_run_state``."""
+
+    def __init__(
+        self,
+        board: list[OwnedItem],
+        skills: list[SkillCard] | None,
+        hero: str,
+        health: int | None,
+        slot_effects: dict[int, str] | None,
+    ) -> None:
+        self.board = board
+        self.skills = [{"template_id": sk.id} for sk in (skills or [])]
+        self.hero = hero or ""
+        self.health_max = health
+        self.health = health
+        self.slot_effects = dict(slot_effects or {})
+
+
+def _board_combatant(
+    order: list[tuple[OwnedItem, CardItem]],
+    starts: list[int],
+    gamedata: GameData,
+    skills: list[SkillCard] | None,
+    hero: str,
+    health: int | None,
+    slot_effects: dict[int, str] | None,
+) -> CombatantSpec | None:
+    """Bouwt de ``CombatantSpec`` van een bordvolgorde (voor de simulator)."""
+    board: list[OwnedItem] = []
+    for idx, ((owned, _card), start) in enumerate(zip(order, starts)):
+        board.append(
+            OwnedItem(
+                instance_id=owned.instance_id or f"sim_{idx}",
+                template_id=owned.template_id,
+                title=owned.title,
+                size=owned.size,
+                slots=owned.slots,
+                tier=owned.tier,
+                socket=int(start),
+                section="Player",
+                enchantment=owned.enchantment,
+            )
+        )
+    try:
+        return from_run_state(_BoardView(board, skills, hero, health, slot_effects), gamedata)
+    except Exception:  # noqa: BLE001 - de sim mag de payload nooit breken
+        return None
+
+
+def _sim_coverage(spec: CombatantSpec | None, ev: Any | None = None) -> float | None:
+    """Aandeel gesimuleerde effecten van het bord (en het gevecht) (0..1).
+
+    Gebruikt de effecten op de ``CombatantSpec`` (ondersteund vs. gerapporteerd
+    unsupported). Meldt de evaluatie meer unsupported effecten (bijv. van de
+    tegenstanders), dan verlaagt dat de dekking eveneens.
+    """
+    if spec is None:
+        return None
+    supported = len(spec.triggers) + len(spec.mods)
+    for item in spec.items:
+        supported += len(item.on_use) + len(item.triggers) + len(item.mods)
+    unsupported = sum(int(v) for v in (spec.unsupported or {}).values())
+    ev_unsupported = 0
+    if ev is not None:
+        raw = getattr(ev, "unsupported_effects", None)
+        if isinstance(raw, dict):
+            ev_unsupported = sum(int(v) for v in raw.values())
+    total = supported + max(unsupported, ev_unsupported)
+    if total <= 0:
+        return 1.0
+    return round(max(0.0, min(1.0, supported / total)), 4)
+
+
+def offer_price(offer: dict[str, Any], card: CardItem) -> int:
+    """Prijs van een shop-offer: expliciet veld ``price``/``cost`` of tier x slots."""
+    for key in ("price", "cost", "buy_price"):
+        val = offer.get(key)
+        if val is not None:
+            try:
+                return max(0, int(val))
+            except (TypeError, ValueError):
+                pass
+    tier = str(offer.get("tier") or card.starting_tier or "Bronze")
+    return max(1, int(card.slots or 1)) * _TIER_PRICE_MULTIPLIER.get(tier, 1)
+
+
+class _SimBoardEvaluator:
+    """Deelt één tijdsbudget en cache over de simulaties van één ``optimize_placement``."""
+
+    def __init__(
+        self,
+        gamedata: GameData,
+        day: int,
+        skills: list[SkillCard] | None,
+        hero: str,
+        health: int | None,
+        slot_effects: dict[int, str] | None,
+        budget_ms: float,
+        runs: int = SIM_ORDER_RUNS,
+    ) -> None:
+        self.gamedata = gamedata
+        self.day = int(day or 1)
+        self.skills = skills
+        self.hero = hero
+        self.health = health
+        self.slot_effects = slot_effects
+        self.budget_ms = max(1.0, float(budget_ms))
+        self.runs = int(runs)
+        self.t0 = time.perf_counter()
+        self.evals: dict[str, tuple[Any, float | None]] = {}
+
+    def remaining_ms(self) -> float:
+        return self.budget_ms - (time.perf_counter() - self.t0) * 1000.0
+
+    def evaluate(
+        self,
+        order: list[tuple[OwnedItem, CardItem]],
+        starts: list[int],
+        max_budget_ms: float | None = None,
+    ) -> tuple[Any, float | None]:
+        spec = _board_combatant(
+            order, starts, self.gamedata, self.skills, self.hero, self.health, self.slot_effects
+        )
+        if spec is None:
+            return None, None
+        sig = sim_eval.board_signature(spec)
+        hit = self.evals.get(sig)
+        if hit is not None:
+            return hit
+        remaining = self.remaining_ms()
+        if remaining <= 0:
+            return None, None
+        budget = remaining if max_budget_ms is None else min(remaining, max(1.0, max_budget_ms))
+        try:
+            ev = sim_eval.evaluate_board(
+                spec, self.gamedata, self.day, budget_ms=budget, runs=self.runs
+            )
+        except Exception:  # noqa: BLE001 - de sim mag de payload nooit breken
+            ev = None
+        cov = _sim_coverage(spec, ev) if ev is not None else None
+        result = (ev, cov)
+        self.evals[sig] = result
+        return result
+
+
+def _sim_fields(
+    ev: Any | None,
+    cov: float | None,
+    current_wc: float | None,
+) -> dict[str, Any]:
+    wc = getattr(ev, "win_chance", None) if ev is not None else None
+    delta = None
+    if wc is not None and current_wc is not None:
+        delta = round(wc - current_wc, 4)
+    return {
+        "win_chance": None if wc is None else round(wc, 4),
+        "win_chance_delta": delta,
+        "sim_coverage": None if cov is None else round(cov, 4),
+    }
 
 
 def _select_board_subset(
@@ -1412,7 +1644,15 @@ def optimize_placement(
     skills: list[SkillCard] | None = None,
     slot_effects: dict[int, str] | None = None,
     previous_proposal: list[tuple[str, int]] | None = None,
+    day: int = 1,
+    health: int | None = None,
+    hero: str = "",
+    sim_budget_ms: float = SIM_BOARD_BUDGET_MS,
+    use_sim: bool = True,
+    sim_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if sim_meta is not None:
+        sim_meta.clear()
     pairs: list[tuple[OwnedItem, CardItem]] = []
     for o in owned_items:
         card = gamedata.get_effective_item(o.template_id, o.enchantment)
@@ -1436,6 +1676,9 @@ def optimize_placement(
             "stash_pool_count": 0,
             "explanations": [],
             "swap_suggestions": [],
+            "win_chance": None,
+            "win_chance_delta": None,
+            "sim_coverage": None,
         }
 
     meta_counts = _build_meta_counts(builds)
@@ -1486,22 +1729,32 @@ def optimize_placement(
         slot_effects=slot_effects,
         ctx=ctx,
     )
-    best_order, _ = find_best_order(
+    order_candidates = find_top_orders(
         chosen,
         meta_counts,
         skills=skills,
         max_slots=max_slots,
         slot_effects=slot_effects,
         ctx=ctx,
+        top_n=SIM_ORDER_CANDIDATES if (use_sim and chosen) else 1,
     )
-    best_starts, (total, pos_s, syn_s, _pwr_s) = _best_starts_for_order(
-        best_order,
-        max_slots,
-        meta_counts,
-        skills=skills,
-        slot_effects=slot_effects,
-        ctx=ctx,
-    )
+    if not order_candidates:
+        order_candidates = [(list(chosen), (0.0, 0.0, 0.0, 0.0))]
+    cand_starts: list[list[int]] = [
+        _best_starts_for_order(
+            order,
+            max_slots,
+            meta_counts,
+            skills=skills,
+            slot_effects=slot_effects,
+            ctx=ctx,
+        )[0]
+        for order, _ in order_candidates
+    ]
+    best_order = order_candidates[0][0]
+    best_starts = cand_starts[0]
+    total, pos_s, syn_s, _pwr_s = order_candidates[0][1]
+    locked_previous = False
 
     if previous_proposal:
         resolved_prev = _resolve_previous_proposal(previous_proposal, pairs, max_slots)
@@ -1521,9 +1774,66 @@ def optimize_placement(
                 best_order = prev_order
                 best_starts = prev_starts
                 total, pos_s, syn_s, _pwr_s = prev_scores
+                locked_previous = True
                 prev_ids = {o.instance_id for o, _ in prev_order}
                 stashed = [(o, c) for o, c in pairs if o.instance_id not in prev_ids]
                 non_combat_stash = [(o, c) for o, c in stashed if not c.is_combat_item]
+
+    sim_fields: dict[str, Any] = {
+        "win_chance": None,
+        "win_chance_delta": None,
+        "sim_coverage": None,
+    }
+    if use_sim and chosen and gamedata is not None:
+        evaluator = _SimBoardEvaluator(
+            gamedata, day, skills, hero, health, slot_effects, sim_budget_ms, SIM_ORDER_RUNS
+        )
+        if not locked_previous and len(order_candidates) > 1:
+            rank_budget = evaluator.budget_ms * 0.65 / len(order_candidates)
+            cand_evals = [
+                evaluator.evaluate(order, cand_starts[i], max_budget_ms=rank_budget)
+                for i, (order, _) in enumerate(order_candidates)
+            ]
+            base_ev, base_cov = cand_evals[0]
+            base_wc = getattr(base_ev, "win_chance", None) if base_ev is not None else None
+            if base_wc is not None and (base_cov or 0.0) >= SIM_MIN_COVERAGE:
+                chosen_idx = 0
+                chosen_wc = base_wc
+                for i in range(1, len(order_candidates)):
+                    ev_i, cov_i = cand_evals[i]
+                    wc_i = getattr(ev_i, "win_chance", None) if ev_i is not None else None
+                    if (
+                        wc_i is not None
+                        and (cov_i or 0.0) >= SIM_MIN_COVERAGE
+                        and wc_i > chosen_wc + SIM_ORDER_MARGIN
+                    ):
+                        chosen_idx = i
+                        chosen_wc = wc_i
+                if chosen_idx != 0:
+                    best_order, best_scores = order_candidates[chosen_idx]
+                    best_starts = cand_starts[chosen_idx]
+                    total, pos_s, syn_s, _pwr_s = best_scores
+        best_ev, best_cov = evaluator.evaluate(
+            best_order, best_starts, max_budget_ms=max(10.0, evaluator.budget_ms * 0.15)
+        )
+        current_ev = None
+        if current_board_pairs:
+            current_ev, _current_cov = evaluator.evaluate(
+                current_board_pairs,
+                cur_starts,
+                max_budget_ms=max(10.0, evaluator.remaining_ms()),
+            )
+        current_wc = getattr(current_ev, "win_chance", None) if current_ev is not None else None
+        sim_fields = _sim_fields(best_ev, best_cov, current_wc)
+        if sim_meta is not None:
+            sim_meta.update(
+                {
+                    "win_chance": getattr(best_ev, "win_chance", None) if best_ev is not None else None,
+                    "ci_low": getattr(best_ev, "ci_low", None) if best_ev is not None else None,
+                    "ci_high": getattr(best_ev, "ci_high", None) if best_ev is not None else None,
+                    "runs": getattr(best_ev, "runs", None) if best_ev is not None else None,
+                }
+            )
 
     board_out: list[dict[str, Any]] = []
     used_slots = 0
@@ -1587,6 +1897,7 @@ def optimize_placement(
             slot_starts=best_starts,
         ),
         "swap_suggestions": swap_suggestions,
+        **sim_fields,
     }
 
 
@@ -1698,17 +2009,119 @@ def baseline_placement(
     max_slots: int = MAX_BOARD_SLOTS,
     skills: list[SkillCard] | None = None,
     slot_effects: dict[int, str] | None = None,
+    day: int = 1,
+    health: int | None = None,
+    sim_budget_ms: float = SIM_BOARD_BUDGET_MS,
+    use_sim: bool = True,
 ) -> dict[str, Any]:
     """Referentiebord voor ``recommend_offers``/``recommend_skills``: alleen builds van de hero."""
     hero_lower = (hero or "").strip().lower()
-    return optimize_placement(
+    sim_meta: dict[str, Any] = {}
+    result = optimize_placement(
         owned_items,
         gamedata,
         builds=[b for b in builds if not hero_lower or b.get("hero", "").lower() == hero_lower],
         max_slots=max_slots,
         skills=skills,
         slot_effects=slot_effects,
+        day=day,
+        health=health,
+        hero=hero,
+        sim_budget_ms=sim_budget_ms,
+        use_sim=use_sim,
+        sim_meta=sim_meta,
     )
+    result["_win_ci_low"] = sim_meta.get("ci_low")
+    result["_win_ci_high"] = sim_meta.get("ci_high")
+    return result
+
+
+def _next_tier(tier: str | None) -> str | None:
+    """Volgende tier volgens dezelfde volgorde als ``recommend_upgrades``."""
+    if not tier:
+        return None
+    if tier in NEXT_TIER_MAP:
+        return NEXT_TIER_MAP[tier]
+    if tier in TIER_ORDER:
+        idx = TIER_ORDER.index(tier)
+        if idx + 1 < len(TIER_ORDER):
+            return TIER_ORDER[idx + 1]
+    return None
+
+
+def _offer_sim_item(
+    offer_idx: int, card: CardItem, sim_ench: str, tier: str | None = None
+) -> OwnedItem:
+    return OwnedItem(
+        instance_id=f"sim_{offer_idx}_{card.id[:6]}",
+        template_id=card.id,
+        title=card.title,
+        size=card.size,
+        slots=card.slots,
+        tier=tier or card.starting_tier,
+        socket=99,
+        section="Storage",
+        enchantment=sim_ench,
+    )
+
+
+def _apply_offer_to_items(
+    items: list[OwnedItem],
+    offer_idx: int,
+    card: CardItem,
+    sim_ench: str,
+    offer_tier: str | None = None,
+) -> tuple[list[OwnedItem], str, bool]:
+    """Past één offer toe op een kopie van ``items``.
+
+    Een duplicaat van een eigen item wordt samengevoegd tot een tier-upgrade van het
+    bestaande item (zelfde plek, zelfde enchantment), niet als extra exemplaar naast het
+    bord gezet. Geeft de nieuwe itemlijst, het betrokken ``instance_id`` en ``is_upgrade``.
+    """
+    for i, existing in enumerate(items):
+        if existing.template_id != card.id:
+            continue
+        nxt = _next_tier(existing.tier)
+        upgraded = OwnedItem(
+            instance_id=existing.instance_id,
+            template_id=existing.template_id,
+            title=existing.title,
+            size=existing.size,
+            slots=existing.slots,
+            tier=nxt or existing.tier,
+            socket=existing.socket,
+            section=existing.section,
+            enchantment=existing.enchantment,
+        )
+        new_items = list(items)
+        new_items[i] = upgraded
+        return new_items, existing.instance_id, True
+    sim_item = _offer_sim_item(offer_idx, card, sim_ench, offer_tier)
+    return [*items, sim_item], sim_item.instance_id, False
+
+
+def _sim_outcomes_indistinguishable(
+    base_wc: float | None,
+    base_ci: tuple[float | None, float | None],
+    wc: float | None,
+    ci: tuple[float | None, float | None],
+) -> bool:
+    """True als twee winstkansen in elkaars ruis vallen (Wilson-interval van ``sim_eval``).
+
+    Bij verzadiging (bijna 0 of 1) of overlappende intervallen zegt het verschil niets;
+    dan beslist de heuristische score.
+    """
+    if base_wc is None or wc is None:
+        return True
+    if abs(wc - base_wc) < 1e-9:
+        return True
+    if (base_wc <= 0.05 and wc <= 0.05) or (base_wc >= 0.95 and wc >= 0.95):
+        return True
+    b_lo, b_hi = base_ci
+    w_lo, w_hi = ci
+    if None not in (b_lo, b_hi, w_lo, w_hi):
+        return not (b_hi < w_lo or w_hi < b_lo)
+    return False
 
 
 def recommend_offers(
@@ -1721,9 +2134,23 @@ def recommend_offers(
     skills: list[SkillCard] | None = None,
     slot_effects: dict[int, str] | None = None,
     baseline: dict[str, Any] | None = None,
+    day: int = 1,
+    health: int | None = None,
+    sim_budget_ms: float | None = None,
+    use_sim: bool = True,
 ) -> list[dict[str, Any]]:
     if not offered_items:
         return []
+
+    per_offer_budget = SIM_BOARD_BUDGET_MS
+    if sim_budget_ms is not None:
+        per_offer_budget = max(
+            20.0, min(SIM_BOARD_BUDGET_MS, float(sim_budget_ms) / max(1, len(offered_items)))
+        )
+    else:
+        per_offer_budget = max(
+            40.0, min(SIM_BOARD_BUDGET_MS, SIM_OFFER_TOTAL_BUDGET_MS / max(1, len(offered_items)))
+        )
 
     hero_clean = (hero or "").strip()
     hero_builds = [
@@ -1731,9 +2158,39 @@ def recommend_offers(
     ]
     if baseline is None:
         baseline = baseline_placement(
-            hero, owned_items, builds, gamedata, max_slots, skills, slot_effects
+            hero,
+            owned_items,
+            builds,
+            gamedata,
+            max_slots,
+            skills,
+            slot_effects,
+            day=day,
+            health=health,
+            sim_budget_ms=per_offer_budget,
+            use_sim=use_sim,
         )
     base_score = baseline["score"]
+    base_wc = baseline.get("win_chance")
+    base_ci_low = baseline.get("_win_ci_low")
+    base_ci_high = baseline.get("_win_ci_high")
+    if use_sim and base_wc is None:
+        fresh_base = baseline_placement(
+            hero,
+            owned_items,
+            builds,
+            gamedata,
+            max_slots,
+            skills,
+            slot_effects,
+            day=day,
+            health=health,
+            sim_budget_ms=per_offer_budget,
+            use_sim=True,
+        )
+        base_wc = fresh_base.get("win_chance")
+        base_ci_low = fresh_base.get("_win_ci_low")
+        base_ci_high = fresh_base.get("_win_ci_high")
     owned_ids = {o.template_id for o in owned_items}
 
     in_progress_builds = [
@@ -1753,40 +2210,62 @@ def recommend_offers(
         if sim_ench:
             reasons.append(tr("offer.with_enchant", enchantment=sim_ench))
 
-        is_upgrade = tid in owned_ids
+        offer_tier = str(offer.get("tier") or card.starting_tier)
+        preview_items, sim_id, is_upgrade = _apply_offer_to_items(
+            owned_items, idx, card, sim_ench, offer_tier
+        )
         if is_upgrade:
-            raw_points += 28.0
+            raw_points += OFFER_UPGRADE_BONUS
             reasons.append(tr("offer.upgrade_owned"))
 
-        sim_item = OwnedItem(
-            instance_id=f"sim_{idx}_{tid[:6]}",
-            template_id=card.id,
-            title=card.title,
-            size=card.size,
-            slots=card.slots,
-            tier=card.starting_tier,
-            socket=99,
-            section="Storage",
-            enchantment=sim_ench,
-        )
+        sim_meta: dict[str, Any] = {}
         with_offer = optimize_placement(
-            owned_items + [sim_item],
+            preview_items,
             gamedata,
             builds=hero_builds,
             max_slots=max_slots,
             skills=skills,
             slot_effects=slot_effects,
+            day=day,
+            health=health,
+            hero=hero,
+            sim_budget_ms=per_offer_budget,
+            use_sim=use_sim,
+            sim_meta=sim_meta,
         )
         delta = with_offer["score"] - base_score
 
         if is_upgrade:
-            delta = max(delta, 10.0)
+            delta = max(delta, OFFER_UPGRADE_DELTA_FLOOR)
 
         raw_points += max(-10.0, delta) * 1.15
-        if delta >= 12.0 and not is_upgrade:
-            reasons.append(tr("offer.strong_synergy", delta=f"{delta:.0f}"))
-        elif delta >= 5.0 and not is_upgrade:
-            reasons.append(tr("offer.fits_board", delta=f"{delta:.0f}"))
+        wc = with_offer.get("win_chance")
+        cov = with_offer.get("sim_coverage")
+        win_delta = (
+            round(wc - base_wc, 4)
+            if (wc is not None and base_wc is not None)
+            else None
+        )
+        sim_used = bool(
+            use_sim
+            and win_delta is not None
+            and cov is not None
+            and cov >= SIM_MIN_COVERAGE
+        )
+        sim_tied = bool(
+            sim_used
+            and _sim_outcomes_indistinguishable(
+                base_wc,
+                (base_ci_low, base_ci_high),
+                wc,
+                (sim_meta.get("ci_low"), sim_meta.get("ci_high")),
+            )
+        )
+        if not sim_used:
+            if delta >= 12.0 and not is_upgrade:
+                reasons.append(tr("offer.strong_synergy", delta=f"{delta:.0f}"))
+            elif delta >= 5.0 and not is_upgrade:
+                reasons.append(tr("offer.fits_board", delta=f"{delta:.0f}"))
 
         in_prog_hits = [
             b for b in in_progress_builds if tid in (b.get("item_ids") or [])
@@ -1827,13 +2306,13 @@ def recommend_offers(
                 )
 
         on_new_board = any(
-            it["instance_id"] == sim_item.instance_id
+            it["instance_id"] == sim_id
             for it in with_offer["recommended_board"]
         )
         swapped_out = [
             it["title"]
             for it in with_offer["recommended_stash"]
-            if it["instance_id"] != sim_item.instance_id
+            if it["instance_id"] != sim_id
             and any(b["instance_id"] == it["instance_id"] for b in baseline["recommended_board"])
         ]
         if on_new_board and swapped_out:
@@ -1845,10 +2324,23 @@ def recommend_offers(
                 raw_points -= 6.0
                 reasons.append(tr("offer.to_stash"))
 
+        heuristic_norm = max(0, min(100, round(32 + raw_points * 1.15)))
+        if sim_used:
+            reasons.append(tr("offer.win_delta", delta=f"{win_delta * 100:+.1f}"))
+            if sim_tied:
+                # Verzadigde of overlappende winstkansen: de handmatige punten zijn de
+                # score en breken de gelijke stand via de sorteersleutel.
+                norm_score = heuristic_norm
+            else:
+                # Winstkans is leidend; ``score`` blijft een geheel getal 0..100.
+                norm_score = max(0, min(100, round(50.0 + win_delta * 250.0)))
+        else:
+            norm_score = heuristic_norm
+            if wc is not None and cov is not None and cov < SIM_MIN_COVERAGE:
+                reasons.append(tr("offer.sim_low_coverage", pct=f"{cov * 100:.0f}"))
+
         if not reasons:
             reasons.append(tr("offer.neutral"))
-
-        norm_score = max(0, min(100, round(32 + raw_points * 1.15)))
 
         results.append(
             {
@@ -1863,6 +2355,7 @@ def recommend_offers(
                 "tooltips": card.tooltips,
                 "source": offer.get("source", "manual"),
                 "confidence": offer.get("confidence", 100.0),
+                "price": offer_price(offer, card),
                 "score": norm_score,
                 "synergy_delta": round(delta, 1),
                 "is_upgrade": is_upgrade,
@@ -1870,10 +2363,26 @@ def recommend_offers(
                 "in_progress_build_count": len(in_prog_hits),
                 "reasons": reasons,
                 "preview_board": with_offer,
+                "win_chance": None if wc is None else round(wc, 4),
+                "win_chance_delta": win_delta,
+                "sim_coverage": None if cov is None else round(cov, 4),
+                "sim_used": sim_used,
+                "_heuristic_score": heuristic_norm,
+                "_sim_tied": sim_tied,
             }
         )
 
-    results.sort(key=lambda r: (r["score"], r["synergy_delta"]), reverse=True)
+    def _offer_sort_key(r: dict[str, Any]) -> tuple[Any, ...]:
+        delta_key = r["win_chance_delta"] if r["win_chance_delta"] is not None else -2.0
+        heuristic = r.get("_heuristic_score", 0)
+        if r.get("sim_used") and not r.get("_sim_tied"):
+            # Winstkans is leidend; bij een gelijk afgeronde score beslist de exacte
+            # delta, daarna pas de heuristische punten.
+            return (r["score"], delta_key, heuristic, r["synergy_delta"], 2)
+        # Zonder sim of binnen de ruis van de winstkans: heuristische score als tiebreaker.
+        return (r["score"], heuristic, delta_key, r["synergy_delta"], 1)
+
+    results.sort(key=_offer_sort_key, reverse=True)
     for rank, r in enumerate(results, start=1):
         r["rank"] = rank
         if rank == 1 and r["score"] >= 55:
@@ -1884,7 +2393,411 @@ def recommend_offers(
             _set_verdict(r, "verdict.situational", "situational")
         else:
             _set_verdict(r, "verdict.skip", "skip")
+        r.pop("_heuristic_score", None)
+        r.pop("_sim_tied", None)
     return results
+
+
+def _empty_purchase_plan(gold: int | None, use_sim: bool) -> dict[str, Any]:
+    return {
+        "gold": gold,
+        "steps": [],
+        "total_cost": 0,
+        "total_win_chance_delta": None,
+        "final_win_chance": None,
+        "sim_coverage": None,
+        "basis": "sim" if use_sim else "heuristic",
+        "reasons": [],
+    }
+
+
+def build_purchase_plan(
+    hero: str,
+    owned_items: list[OwnedItem],
+    offered_items: list[dict[str, Any]],
+    builds: list[dict[str, Any]],
+    gamedata: GameData,
+    max_slots: int = MAX_BOARD_SLOTS,
+    skills: list[SkillCard] | None = None,
+    slot_effects: dict[int, str] | None = None,
+    baseline: dict[str, Any] | None = None,
+    recommendations: list[dict[str, Any]] | None = None,
+    day: int = 1,
+    gold: int | None = None,
+    health: int | None = None,
+    sim_budget_ms: float = PLAN_SIM_BUDGET_MS,
+    use_sim: bool = True,
+) -> dict[str, Any]:
+    """Beste aankoopcombinatie binnen het beschikbare goud, als geordend stappenplan.
+
+    Elke combinatie van offers wordt op de beste bordplaatsing en gesimuleerde winstkans
+    gewaardeerd; daarna worden de stappen zo geordend dat elke aankoop opnieuw gewaardeerd
+    wordt. Zonder sim (of met te lage dekking) valt het plan terug op de heuristische score.
+    """
+    if not offered_items:
+        return _empty_purchase_plan(gold, use_sim)
+
+    hero_clean = (hero or "").strip()
+    hero_builds = [
+        b for b in builds if not hero_clean or b.get("hero", "").lower() == hero_clean.lower()
+    ]
+    t0 = time.perf_counter()
+    if baseline is None:
+        baseline = baseline_placement(
+            hero,
+            owned_items,
+            builds,
+            gamedata,
+            max_slots,
+            skills,
+            slot_effects,
+            day=day,
+            health=health,
+            sim_budget_ms=min(SIM_BOARD_BUDGET_MS, max(20.0, sim_budget_ms * 0.4)),
+            use_sim=use_sim,
+        )
+    base_score = float(baseline.get("score") or 0.0)
+    base_wc = baseline.get("win_chance")
+    if use_sim and base_wc is None:
+        fresh_base = baseline_placement(
+            hero,
+            owned_items,
+            builds,
+            gamedata,
+            max_slots,
+            skills,
+            slot_effects,
+            day=day,
+            health=health,
+            sim_budget_ms=min(SIM_BOARD_BUDGET_MS, max(20.0, sim_budget_ms * 0.4)),
+            use_sim=True,
+        )
+        base_wc = fresh_base.get("win_chance")
+    rec_map = {r.get("template_id"): r for r in (recommendations or []) if r.get("template_id")}
+
+    cands: list[dict[str, Any]] = []
+    for idx, offer in enumerate(offered_items):
+        tid = offer.get("template_id", "")
+        sim_ench = normalize_enchantment(offer.get("enchantment"))
+        card = gamedata.get_effective_item(tid, sim_ench)
+        if not card:
+            continue
+        tier = str(offer.get("tier") or card.starting_tier)
+        preview_items, item_id, is_upgrade = _apply_offer_to_items(
+            owned_items, idx, card, sim_ench, tier
+        )
+        price = offer_price(offer, card)
+        rec = rec_map.get(tid)
+        cands.append(
+            {
+                "idx": idx,
+                "offer": offer,
+                "card": card,
+                "sim_ench": sim_ench,
+                "tier": tier,
+                "item_id": item_id,
+                "is_upgrade": is_upgrade,
+                "preview_items": preview_items,
+                "price": price,
+                "preview": rec.get("preview_board") if rec else None,
+                "win_chance": rec.get("win_chance") if rec else None,
+                "sim_coverage": rec.get("sim_coverage") if rec else None,
+                "sim_used": bool(rec.get("sim_used")) if rec else False,
+            }
+        )
+    if not cands:
+        return _empty_purchase_plan(gold, use_sim)
+
+    def _remaining_ms() -> float:
+        return sim_budget_ms - (time.perf_counter() - t0) * 1000.0
+
+    def _items_for(indices: list[int]) -> list[OwnedItem]:
+        items = list(owned_items)
+        for i in indices:
+            c = cands[i]
+            items, _item_id, _is_upgrade = _apply_offer_to_items(
+                items, c["idx"], c["card"], c["sim_ench"], c["tier"]
+            )
+        return items
+
+    def _ensure_single(c: dict[str, Any]) -> None:
+        if c["preview"] is not None:
+            return
+        budget = min(SIM_BOARD_BUDGET_MS, max(10.0, _remaining_ms() / max(1, len(cands))))
+        opt = optimize_placement(
+            c["preview_items"],
+            gamedata,
+            builds=hero_builds,
+            max_slots=max_slots,
+            skills=skills,
+            slot_effects=slot_effects,
+            day=day,
+            health=health,
+            hero=hero,
+            sim_budget_ms=budget,
+            use_sim=use_sim,
+        )
+        c["preview"] = opt
+        c["win_chance"] = opt.get("win_chance")
+        c["sim_coverage"] = opt.get("sim_coverage")
+        c["sim_used"] = bool(
+            use_sim
+            and c["win_chance"] is not None
+            and base_wc is not None
+            and c["sim_coverage"] is not None
+            and c["sim_coverage"] >= SIM_MIN_COVERAGE
+        )
+
+    for c in cands:
+        _ensure_single(c)
+
+    n = len(cands)
+    budget = None if gold is None else max(0, int(gold))
+    feasible: list[tuple[float, int, int]] = []
+    for mask in range(1, 1 << n):
+        bidxs = [i for i in range(n) if mask & (1 << i)]
+        cost = sum(cands[i]["price"] for i in bidxs)
+        if budget is not None and cost > budget:
+            continue
+        h_est = 0.0
+        for i in bidxs:
+            prev = cands[i]["preview"] or {}
+            h_est += float(prev.get("score") or 0.0) - base_score
+        feasible.append((h_est, mask, cost))
+    if not feasible:
+        plan = _empty_purchase_plan(gold, use_sim)
+        plan["reasons"] = [tr("plan.no_affordable", gold=gold if gold is not None else 0)]
+        return plan
+
+    singles = [e for e in feasible if e[1] and (e[1] & (e[1] - 1)) == 0]
+    others = sorted(
+        (e for e in feasible if e[1] and (e[1] & (e[1] - 1)) != 0),
+        key=lambda e: (e[0], -e[2], e[1]),
+        reverse=True,
+    )
+    kept = singles + others[: max(0, PLAN_MAX_COMBOS - len(singles))]
+
+    subset_cache: dict[int, dict[str, Any]] = {}
+
+    def _eval_subset(mask: int, combo_budget: float | None = None) -> dict[str, Any]:
+        hit = subset_cache.get(mask)
+        if hit is not None:
+            return hit
+        bidxs = [i for i in range(n) if mask & (1 << i)]
+        cost = sum(cands[i]["price"] for i in bidxs)
+        if len(bidxs) == 1:
+            c = cands[bidxs[0]]
+            opt = c["preview"]
+            wc = c.get("win_chance")
+            cov = c.get("sim_coverage")
+            sim_ok = bool(c.get("sim_used"))
+        else:
+            if combo_budget is None:
+                remaining = max(10.0, _remaining_ms())
+                combo_budget = min(SIM_BOARD_BUDGET_MS, remaining)
+            opt = optimize_placement(
+                _items_for(bidxs),
+                gamedata,
+                builds=hero_builds,
+                max_slots=max_slots,
+                skills=skills,
+                slot_effects=slot_effects,
+                day=day,
+                health=health,
+                hero=hero,
+                sim_budget_ms=max(10.0, combo_budget),
+                use_sim=use_sim and combo_budget > 0,
+            )
+            wc = opt.get("win_chance")
+            cov = opt.get("sim_coverage")
+            sim_ok = bool(
+                use_sim
+                and wc is not None
+                and base_wc is not None
+                and cov is not None
+                and cov >= SIM_MIN_COVERAGE
+            )
+        hdelta = round(float((opt or {}).get("score") or 0.0) - base_score, 4)
+        total_delta = None
+        if sim_ok and wc is not None and base_wc is not None:
+            total_delta = round(wc - base_wc, 4)
+        res = {
+            "mask": mask,
+            "indices": bidxs,
+            "cost": cost,
+            "opt": opt or {},
+            "win_chance": wc,
+            "sim_coverage": cov,
+            "sim_used": sim_ok,
+            "heuristic_delta": hdelta,
+            "total_win_chance_delta": total_delta,
+        }
+        subset_cache[mask] = res
+        return res
+
+    # Singles gebruiken de al berekende previews; combinaties krijgen een eerlijk deel van het budget.
+    multi_left = sum(1 for _, m, _ in kept if (m & (m - 1)) != 0)
+    for _h, mask, _cost in kept:
+        if (mask & (mask - 1)) == 0:
+            _eval_subset(mask)
+            continue
+        share = max(10.0, _remaining_ms() / max(1, multi_left))
+        multi_left -= 1
+        _eval_subset(mask, combo_budget=min(SIM_BOARD_BUDGET_MS, share))
+
+    def _rank_key(res: dict[str, Any]) -> tuple[Any, ...]:
+        if res["sim_used"]:
+            return (
+                2,
+                res["win_chance"] if res["win_chance"] is not None else -1.0,
+                res["heuristic_delta"],
+                -res["cost"],
+                -len(res["indices"]),
+            )
+        return (1, res["heuristic_delta"], 0.0, -res["cost"], -len(res["indices"]))
+
+    positive = []
+    for res in subset_cache.values():
+        if res["sim_used"]:
+            if (
+                res["win_chance"] is not None
+                and base_wc is not None
+                and res["win_chance"] > base_wc + 1e-9
+            ):
+                positive.append(res)
+        elif res["heuristic_delta"] > 1e-9:
+            positive.append(res)
+    if not positive:
+        plan = _empty_purchase_plan(gold, use_sim)
+        plan["reasons"] = [tr("plan.no_gain")]
+        return plan
+
+    best = max(positive, key=_rank_key)
+
+    # Volgorde van de stappen: kies telkens de aankoop die het bord het sterkst maakt.
+    ordered: list[int] = []
+    remaining = set(best["indices"])
+    cur_mask = 0
+    while remaining:
+        pick = None
+        pick_key = None
+        for i in sorted(remaining):
+            nxt_mask = cur_mask | (1 << i)
+            if nxt_mask not in subset_cache:
+                _eval_subset(nxt_mask, combo_budget=min(40.0, max(10.0, _remaining_ms())))
+            res_i = subset_cache[nxt_mask]
+            key_i = _rank_key(res_i)
+            if pick_key is None or key_i > pick_key:
+                pick_key = key_i
+                pick = i
+        ordered.append(pick)
+        remaining.remove(pick)
+        cur_mask |= 1 << pick
+
+    steps: list[dict[str, Any]] = []
+    prev_board_ids = {
+        str(it.get("instance_id"))
+        for it in (baseline.get("recommended_board") or [])
+        if it.get("instance_id")
+    }
+    prev_wc = base_wc
+    prefix_mask = 0
+    cumulative_cost = 0
+    for step_no, i in enumerate(ordered, start=1):
+        prefix_mask |= 1 << i
+        res = subset_cache[prefix_mask]
+        c = cands[i]
+        opt = res["opt"]
+        board_item = next(
+            (
+                it
+                for it in (opt.get("recommended_board") or [])
+                if it.get("instance_id") == c["item_id"]
+            ),
+            None,
+        )
+        slot_start = int(board_item.get("slot_start", 0)) if board_item else None
+        slot_end = int(board_item.get("slot_end", slot_start)) if board_item else None
+        to_stash = [
+            it.get("title", "")
+            for it in (opt.get("recommended_stash") or [])
+            if str(it.get("instance_id")) in prev_board_ids
+            and it.get("instance_id") != c["item_id"]
+        ]
+        cumulative_cost += c["price"]
+        wc = res["win_chance"]
+        total_delta = res["total_win_chance_delta"]
+        step_delta = (
+            round(wc - prev_wc, 4) if (wc is not None and prev_wc is not None) else None
+        )
+        reasons = [tr("plan.buy", item=c["card"].title, price=c["price"])]
+        if slot_start is not None:
+            reasons.append(tr("plan.place", item=c["card"].title, slot=slot_start + 1))
+        if to_stash:
+            reasons.append(tr("plan.replace", items=", ".join(to_stash)))
+        if total_delta is not None and wc is not None:
+            reasons.append(
+                tr(
+                    "plan.gain",
+                    delta=f"{total_delta * 100:+.1f}",
+                    win=f"{wc * 100:.0f}",
+                )
+            )
+        elif res["heuristic_delta"] > 0:
+            reasons.append(tr("plan.gain_score", delta=f"{res['heuristic_delta']:.1f}"))
+        steps.append(
+            {
+                "order": step_no,
+                "template_id": c["card"].id,
+                "title": c["card"].title,
+                "enchantment": c["sim_ench"],
+                "price": c["price"],
+                "gold_after": (int(gold) - cumulative_cost) if gold is not None else None,
+                "slot_start": slot_start,
+                "slot_end": slot_end,
+                "position": (slot_start + 1) if slot_start is not None else None,
+                "to_stash": to_stash,
+                "replaces": list(to_stash),
+                "win_chance": None if wc is None else round(wc, 4),
+                "win_chance_delta": total_delta,
+                "win_chance_step_delta": step_delta,
+                "sim_coverage": res["sim_coverage"],
+                "sim_used": res["sim_used"],
+                "reasons": reasons,
+            }
+        )
+        prev_board_ids = {
+            str(it.get("instance_id"))
+            for it in (opt.get("recommended_board") or [])
+            if it.get("instance_id")
+        }
+        prev_wc = wc
+
+    final_wc = best["win_chance"]
+    plan = {
+        "gold": gold,
+        "steps": steps,
+        "total_cost": sum(cands[i]["price"] for i in best["indices"]),
+        "total_win_chance_delta": best["total_win_chance_delta"],
+        "final_win_chance": None if final_wc is None else round(final_wc, 4),
+        "sim_coverage": best["sim_coverage"],
+        "basis": "sim" if best["sim_used"] else "heuristic",
+        "reasons": [],
+    }
+    if best["sim_used"] and best["total_win_chance_delta"] is not None:
+        plan["reasons"] = [
+            tr(
+                "plan.summary",
+                count=len(steps),
+                cost=plan["total_cost"],
+                delta=f"{best['total_win_chance_delta'] * 100:+.1f}",
+            )
+        ]
+    elif best["heuristic_delta"] > 0:
+        plan["reasons"] = [
+            tr("plan.summary_score", count=len(steps), cost=plan["total_cost"], delta=f"{best['heuristic_delta']:.1f}")
+        ]
+    return plan
 
 
 def recommend_skills(
@@ -1897,9 +2810,19 @@ def recommend_skills(
     current_skills: list[SkillCard] | None = None,
     slot_effects: dict[int, str] | None = None,
     baseline: dict[str, Any] | None = None,
+    day: int = 1,
+    health: int | None = None,
+    sim_budget_ms: float | None = None,
+    use_sim: bool = True,
 ) -> list[dict[str, Any]]:
     if not offered_skills:
         return []
+
+    per_skill_budget = SIM_BOARD_BUDGET_MS
+    if sim_budget_ms is not None:
+        per_skill_budget = max(
+            20.0, min(SIM_BOARD_BUDGET_MS, float(sim_budget_ms) / max(1, len(offered_skills)))
+        )
 
     hero_clean = (hero or "").strip()
     hero_builds = [
@@ -1910,7 +2833,17 @@ def recommend_skills(
 
     if baseline is None:
         baseline = baseline_placement(
-            hero, owned_items, builds, gamedata, max_slots, cur_sks, slot_effects
+            hero,
+            owned_items,
+            builds,
+            gamedata,
+            max_slots,
+            cur_sks,
+            slot_effects,
+            day=day,
+            health=health,
+            sim_budget_ms=per_skill_budget,
+            use_sim=use_sim,
         )
     base_score = baseline["score"]
     board_cards: list[tuple[CardItem, str]] = []
@@ -1936,6 +2869,11 @@ def recommend_skills(
             max_slots=max_slots,
             skills=cur_sks if already_owned else cur_sks + [sk],
             slot_effects=slot_effects,
+            day=day,
+            health=health,
+            hero=hero,
+            sim_budget_ms=per_skill_budget,
+            use_sim=use_sim,
         )
         board_delta = with_sk["score"] - base_score
 
