@@ -25,6 +25,10 @@
     typeof window.pywebview.api.move_window === "function"
   );
   let lastChoiceSignature = "";
+  let planExpanded = false;
+  let lastPlanScreen = "";
+  let planHighlightTimer = 0;
+  const PLAN_OVERLAY_VISIBLE = 3;
   let editingEnchantInstanceId = null;
   let activeTooltipTrigger = null;
   let tooltipHideTimer = null;
@@ -160,6 +164,229 @@
   function simMetricsRow(obj, mode) {
     const inner = simMetricsChips(obj, mode);
     return inner ? `<div class="sim-metrics">${inner}</div>` : "";
+  }
+
+  // HOME-215: genummerd stappenplan (compacte stijl HOME-203, inklapbaar na stap 3, gekoppeld aan markeringen).
+  function formatPlanDelta(delta) {
+    if (typeof delta !== "number" || !Number.isFinite(delta)) return null;
+    const raw = delta * 100;
+    const rounded = Math.round(raw * 10) / 10;
+    const textNum = Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+    const sign = rounded > 0 ? `+${textNum}` : textNum;
+    const cls = rounded > 0 ? "sim-delta-pos" : rounded < 0 ? "sim-delta-neg" : "sim-delta-flat";
+    return {
+      label: `${sign}%`,
+      cls,
+      title: t("plan.delta_title", { delta: sign }),
+    };
+  }
+
+  function formatPlanSlotRange(pos) {
+    const start = Number(pos.socket) + 1;
+    const span = Math.max(1, Number(pos.slots) || 1);
+    return span > 1 ? `${start}–${start + span - 1}` : String(start);
+  }
+
+  function planPosTone(step, row) {
+    if (row === "shop") return "pos-shop";
+    if (row === "plan") return "pos-plan";
+    if (step.type === "sell" || step.type === "to_stash") return "pos-stash";
+    return "pos-board";
+  }
+
+  function planPositionChipsHtml(step, markersEnabled) {
+    const positions = Array.isArray(step.positions) ? step.positions : [];
+    if (!positions.length) return "";
+    const markerTitle = markersEnabled ? t("plan.marker_active_title") : "";
+    return positions
+      .filter((p) => p && typeof p.socket === "number" && p.row)
+      .map((p) => {
+        const key =
+          p.row === "shop"
+            ? "plan.pos.shop"
+            : p.row === "plan"
+              ? "plan.pos.plan"
+              : "plan.pos.board";
+        const label = t(key, { slot: formatPlanSlotRange(p) });
+        const cls = planPosTone(step, p.row);
+        const titleAttr = markerTitle ? ` title="${escapeHtml(markerTitle)}"` : "";
+        return `<span class="plan-pos-chip ${cls}"${titleAttr}>${escapeHtml(label)}</span>`;
+      })
+      .join("");
+  }
+
+  function planStepLinkInfo(step) {
+    const targets = Array.isArray(step.targets) ? step.targets : [];
+    const positions = Array.isArray(step.positions) ? step.positions : [];
+    const primaryTarget = targets.find((tg) => tg && (tg.instance_id || tg.template_id)) || null;
+    const primaryPos =
+      positions.find((p) => p && p.row === "plan" && typeof p.socket === "number") ||
+      positions.find((p) => p && typeof p.socket === "number") ||
+      null;
+    if (!primaryTarget && !primaryPos) return null;
+    return {
+      templateId: primaryTarget?.template_id ? String(primaryTarget.template_id) : "",
+      instanceId: primaryTarget?.instance_id ? String(primaryTarget.instance_id) : "",
+      row: primaryPos?.row ? String(primaryPos.row) : "",
+      socket: typeof primaryPos?.socket === "number" ? String(primaryPos.socket) : "",
+    };
+  }
+
+  function clearPlanHighlights() {
+    document.querySelectorAll(".plan-linked-highlight, .plan-linked-pulse").forEach((el) => {
+      el.classList.remove("plan-linked-highlight", "plan-linked-pulse");
+    });
+  }
+
+  function findPlanChoiceTargets(link) {
+    const list = $("choices-list");
+    if (!list || !link) return [];
+    const matches = [];
+    if (link.instanceId) {
+      list.querySelectorAll(".card[data-instance-id]").forEach((el) => {
+        if (el.dataset.instanceId === link.instanceId) matches.push(el);
+      });
+    }
+    if (!matches.length && link.templateId) {
+      list.querySelectorAll(".card[data-template-id]").forEach((el) => {
+        if (el.dataset.templateId === link.templateId) matches.push(el);
+      });
+    }
+    return matches;
+  }
+
+  function findPlanBoardTargets(link) {
+    const board = $("mini-board");
+    if (!board || !link) return [];
+    const matches = [];
+    if (link.instanceId) {
+      board.querySelectorAll("[data-instance-id]").forEach((el) => {
+        if (el.dataset.instanceId === link.instanceId) matches.push(el);
+      });
+    }
+    if (!matches.length && link.socket !== "") {
+      board.querySelectorAll("[data-slot-local]").forEach((el) => {
+        if (el.dataset.slotLocal === link.socket) matches.push(el);
+      });
+    }
+    if (!matches.length && link.templateId) {
+      board.querySelectorAll("[data-template-id]").forEach((el) => {
+        if (el.dataset.templateId === link.templateId) matches.push(el);
+      });
+    }
+    return matches;
+  }
+
+  function highlightPlanLink(link, { pulse = false, navigate = false } = {}) {
+    clearPlanHighlights();
+    if (!link) return;
+    const choiceEls = findPlanChoiceTargets(link);
+    const applyCls = (els) => {
+      els.forEach((el) => {
+        el.classList.add("plan-linked-highlight");
+        if (pulse) el.classList.add("plan-linked-pulse");
+      });
+      if (pulse && els.length) {
+        els[0].scrollIntoView({ block: "nearest", behavior: "smooth" });
+        clearTimeout(planHighlightTimer);
+        planHighlightTimer = setTimeout(clearPlanHighlights, 1600);
+      }
+    };
+    if (choiceEls.length) {
+      applyCls(choiceEls);
+      return;
+    }
+    if (navigate && (link.row === "plan" || link.row === "board" || link.instanceId)) {
+      const wantMode = link.row === "board" ? "cur" : "opt";
+      if (boardMode !== wantMode) {
+        boardMode = wantMode;
+        $("btn-mode-opt").classList.toggle("active", boardMode === "opt");
+        $("btn-mode-cur").classList.toggle("active", boardMode === "cur");
+        if (latestData) renderBoard(latestData);
+      }
+      if (activeTab !== "board") setTab("board", true);
+      const boardEls = findPlanBoardTargets(link);
+      applyCls(boardEls);
+    }
+  }
+
+  function renderPlan(data) {
+    const card = $("plan-card");
+    if (!card) return;
+    const steps = Array.isArray(data?.plan) ? data.plan.filter((s) => s && s.text) : [];
+    if (!steps.length) {
+      card.hidden = true;
+      card.innerHTML = "";
+      lastPlanScreen = "";
+      planExpanded = false;
+      return;
+    }
+
+    const screen = String(steps[0].screen || "");
+    if (screen !== lastPlanScreen || steps.length <= PLAN_OVERLAY_VISIBLE) {
+      planExpanded = false;
+      lastPlanScreen = screen;
+    }
+
+    const markersEnabled = Boolean(data?.system?.markers_enabled);
+    const hasMarkers = steps.some((s) => Array.isArray(s.positions) && s.positions.length > 0);
+    const hiddenCount = Math.max(0, steps.length - PLAN_OVERLAY_VISIBLE);
+    const visibleSteps = planExpanded ? steps : steps.slice(0, PLAN_OVERLAY_VISIBLE);
+    const screenKey = screen ? `plan.screen.${screen}` : "";
+    const screenLabel = screenKey && t(screenKey) !== screenKey ? t(screenKey) : "";
+
+    const toggleHtml =
+      hiddenCount > 0
+        ? `<button type="button" class="plan-toggle" data-plan-toggle aria-expanded="${planExpanded ? "true" : "false"}">${escapeHtml(
+            planExpanded
+              ? `▴ ${t("plan.less")}`
+              : `▾ ${hiddenCount === 1 ? t("plan.more_one") : t("plan.more_many", { count: hiddenCount })}`
+          )}</button>`
+        : "";
+
+    const markerBadgeHtml =
+      markersEnabled && hasMarkers
+        ? `<span class="plan-marker-dot" title="${escapeHtml(t("plan.marker_active_title"))}" aria-label="${escapeHtml(t("plan.marker_active_title"))}">🎯</span>`
+        : "";
+
+    const itemsHtml = visibleSteps
+      .map((step, idx) => {
+        const order = step.order || idx + 1;
+        const stype = String(step.type || "step");
+        const delta = formatPlanDelta(step.win_chance_delta);
+        const deltaHtml = delta
+          ? `<span class="sim-chip ${delta.cls} plan-delta" title="${escapeHtml(delta.title)}">${escapeHtml(delta.label)}</span>`
+          : "";
+        const posHtml = planPositionChipsHtml(step, markersEnabled);
+        const reason = String(step.reason || "").trim();
+        const showReason = reason && reason !== String(step.text || "").trim();
+        const link = planStepLinkInfo(step);
+        const linkAttrs = link
+          ? ` data-plan-template="${escapeHtml(link.templateId)}" data-plan-instance="${escapeHtml(link.instanceId)}" data-plan-row="${escapeHtml(link.row)}" data-plan-socket="${escapeHtml(link.socket)}" tabindex="0" role="button" title="${escapeHtml(t("plan.link_step_title"))}"`
+          : "";
+        return `<li class="plan-step type-${escapeHtml(stype)}${link ? " is-linked" : ""}"${linkAttrs}>
+          <span class="plan-num">${escapeHtml(order)}</span>
+          <div class="plan-body">
+            <div class="plan-line">
+              <span class="plan-text">${escapeHtml(step.text)}</span>
+              ${deltaHtml}${posHtml}
+            </div>
+            ${showReason ? `<div class="plan-reason" title="${escapeHtml(reason)}">${escapeHtml(reason)}</div>` : ""}
+          </div>
+        </li>`;
+      })
+      .join("");
+
+    card.hidden = false;
+    card.innerHTML = `<div class="plan-head">
+      <div class="plan-head-left">
+        <span class="plan-title">${escapeHtml(t("plan.title"))}</span>
+        ${screenLabel ? `<span class="plan-screen-chip">${escapeHtml(screenLabel)}</span>` : ""}
+        ${markerBadgeHtml}
+      </div>
+      ${toggleHtml}
+    </div>
+    <ol class="plan-list">${itemsHtml}</ol>`;
   }
 
   function encounterKindLabel(e) {
@@ -378,6 +605,8 @@
       rerollEl.hidden = true;
     }
 
+    renderPlan(data);
+
     const list = $("choices-list");
     if (!totalChoices) {
       list.innerHTML = `<div class="empty-box">${st.mono_active ? t("ov.choices_empty_mono") : t("ov.choices_empty_manual")}</div>`;
@@ -407,7 +636,7 @@
             .map((d) => `<span class="upgrade-diff-chip">${escapeHtml(d)}</span>`)
             .join("");
           const reasons = (u.reasons || []).slice(0, 2).map((rs) => `<li>${escapeHtml(rs)}</li>`).join("");
-          return `<article class="card ${isBest ? "best" : ""}">
+          return `<article class="card ${isBest ? "best" : ""}" data-template-id="${escapeHtml(u.template_id || "")}" data-instance-id="${escapeHtml(u.instance_id || "")}">
             <div class="card-top">
               <div class="card-left">
                 <img class="card-art slots-${u.slots || 1}" src="/api/icons/${encodeURIComponent(u.template_id)}?v=3" alt="">
@@ -451,7 +680,7 @@
               ? `<div class="enc-upgrade-hint">${t("ov.transform_tip_html", { title: escapeHtml(bu.title), tier: escapeHtml(bu.current_tier) })}</div>`
               : `<div class="enc-upgrade-hint">${t("ov.upgrade_tip_html", { title: escapeHtml(bu.title), from: escapeHtml(bu.current_tier), to: escapeHtml(bu.next_tier) })}</div>`
             : "";
-          return `<article class="card ${isBest ? "best" : ""}">
+          return `<article class="card ${isBest ? "best" : ""}" data-template-id="${escapeHtml(e.template_id || "")}">
             <div class="card-top">
               <div class="card-left">
                 <div class="enc-icon">${icon}</div>
@@ -485,7 +714,7 @@
         .map((s) => {
           const isBest = s.rank === 1 && s.score >= 55;
           const reasons = (s.reasons || []).slice(0, 2).map((r) => `<li>${escapeHtml(r)}</li>`).join("");
-          return `<article class="card ${isBest ? "best" : ""}">
+          return `<article class="card ${isBest ? "best" : ""}" data-template-id="${escapeHtml(s.template_id || "")}">
             <div class="card-top">
               <div class="card-left">
                 <img class="card-art skill" src="/api/skill-icons/${encodeURIComponent(s.template_id)}" alt="">
@@ -519,7 +748,7 @@
           const isBest = r.rank === 1 && r.score >= 55;
           const reasons = (r.reasons || []).slice(0, 2).map((rs) => `<li>${escapeHtml(rs)}</li>`).join("");
           const deltaTxt = r.synergy_delta > 0 ? t("ov.board_delta_short", { delta: r.synergy_delta }) : "";
-          return `<article class="card ${isBest ? "best" : ""}">
+          return `<article class="card ${isBest ? "best" : ""}" data-template-id="${escapeHtml(r.template_id || "")}">
             <div class="card-top">
               <div class="card-left">
                 <img class="card-art slots-${r.slots || 1}" src="/api/icons/${encodeURIComponent(r.template_id)}?v=3" alt="">
@@ -718,7 +947,7 @@
         const enchTag = ench ? `<span class="slot-ench-tag">🔮 ${escapeHtml(ench)}</span>` : "";
         const metaText = `${placed.tier || ""}${ench ? ` · 🔮 ${ench}` : ""}`;
         const fullLabel = `${placed.title || ""}${metaText ? ` (${metaText})` : ""}`;
-        slotsHtml += `<button type="button" class="slot-item ${isFromStash ? "from-stash" : ""}${enchCls}" data-edit-ench="${escapeHtml(placed.instance_id)}" data-tooltip-title="${escapeHtml(placed.title)}" data-tooltip-meta="${escapeHtml(metaText)}" aria-label="${escapeHtml(fullLabel)}" style="grid-column: span ${span}">
+        slotsHtml += `<button type="button" class="slot-item ${isFromStash ? "from-stash" : ""}${enchCls}" data-edit-ench="${escapeHtml(placed.instance_id)}" data-instance-id="${escapeHtml(placed.instance_id || "")}" data-template-id="${escapeHtml(placed.template_id || "")}" data-slot-local="${s - activeStart}" data-tooltip-title="${escapeHtml(placed.title)}" data-tooltip-meta="${escapeHtml(metaText)}" aria-label="${escapeHtml(fullLabel)}" style="grid-column: span ${span}">
           <span class="slot-num">${s + 1}</span>
           ${enchTag}
           <img src="/api/icons/${encodeURIComponent(placed.template_id)}?v=3" alt="">
@@ -726,7 +955,7 @@
         s += span;
       } else {
         const isLocked = s < activeStart || s >= activeEnd;
-        slotsHtml += `<div class="slot-cell ${isLocked ? "locked" : ""}">
+        slotsHtml += `<div class="slot-cell ${isLocked ? "locked" : ""}" data-slot-local="${s - activeStart}">
           <span class="slot-num">${s + 1}</span>
         </div>`;
         s += 1;
@@ -1821,6 +2050,45 @@
     $("btn-clear-offers").addEventListener("click", () =>
       api("/api/offers", { method: "DELETE" }).then(renderAll).catch(console.error)
     );
+
+    const planCardEl = $("plan-card");
+    if (planCardEl) {
+      const readStepLink = (el) => ({
+        templateId: el.dataset.planTemplate || "",
+        instanceId: el.dataset.planInstance || "",
+        row: el.dataset.planRow || "",
+        socket: el.dataset.planSocket || "",
+      });
+      planCardEl.addEventListener("click", (ev) => {
+        const toggleBtn = ev.target.closest("[data-plan-toggle]");
+        if (toggleBtn) {
+          planExpanded = !planExpanded;
+          if (latestData) renderPlan(latestData);
+          scheduleAutosize(0);
+          return;
+        }
+        const stepEl = ev.target.closest(".plan-step.is-linked");
+        if (stepEl) {
+          highlightPlanLink(readStepLink(stepEl), { pulse: true, navigate: true });
+        }
+      });
+      planCardEl.addEventListener("keydown", (ev) => {
+        if (ev.key !== "Enter" && ev.key !== " ") return;
+        const stepEl = ev.target.closest(".plan-step.is-linked");
+        if (stepEl) {
+          ev.preventDefault();
+          highlightPlanLink(readStepLink(stepEl), { pulse: true, navigate: true });
+        }
+      });
+      planCardEl.addEventListener("mouseover", (ev) => {
+        const stepEl = ev.target.closest(".plan-step.is-linked");
+        if (stepEl) highlightPlanLink(readStepLink(stepEl));
+      });
+      planCardEl.addEventListener("mouseout", (ev) => {
+        const stepEl = ev.target.closest(".plan-step.is-linked");
+        if (stepEl && !stepEl.contains(ev.relatedTarget)) clearPlanHighlights();
+      });
+    }
 
     $("btn-mode-opt").addEventListener("click", () => {
       boardMode = "opt";
