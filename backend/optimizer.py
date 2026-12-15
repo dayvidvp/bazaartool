@@ -9,6 +9,7 @@ import re
 import time
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
+from functools import cmp_to_key
 from typing import Any
 
 from . import sim_eval
@@ -59,7 +60,6 @@ SIM_OFFER_TOTAL_BUDGET_MS = 600.0  # totaal voor alle offers van één aanbeveli
 SIM_OFFER_RUNS = 60
 PLAN_SIM_BUDGET_MS = 450.0  # totaal voor het aankoopplan (combinaties)
 PLAN_MAX_COMBOS = 31  # bovengrens aan combinaties dat doorgerekend wordt
-SIM_COVERAGE_THRESHOLD_OFFER = 0.5
 
 # Vaste punten die de simulator nu zelf meerekent (HOME-208): verlaagd, zodat de
 # heuristische score alleen nog als fallback/tiebreaker dient.
@@ -2295,27 +2295,27 @@ def _apply_offer_to_items(
     return [*items, sim_item], sim_item.instance_id, False
 
 
-def _sim_outcomes_indistinguishable(
-    base_wc: float | None,
-    base_ci: tuple[float | None, float | None],
-    wc: float | None,
-    ci: tuple[float | None, float | None],
+def _sim_outcomes_close(
+    wc_a: float | None,
+    ci_a: tuple[float | None, float | None],
+    wc_b: float | None,
+    ci_b: tuple[float | None, float | None],
 ) -> bool:
-    """True als twee winstkansen in elkaars ruis vallen (Wilson-interval van ``sim_eval``).
+    """True als twee offer-winstkansen in elkaars ruis vallen (Wilson-interval van ``sim_eval``).
 
     Bij verzadiging (bijna 0 of 1) of overlappende intervallen zegt het verschil niets;
-    dan beslist de heuristische score.
+    dan beslist de heuristische score als tiebreaker.
     """
-    if base_wc is None or wc is None:
+    if wc_a is None or wc_b is None:
         return True
-    if abs(wc - base_wc) < 1e-9:
+    if abs(wc_a - wc_b) < 1e-9:
         return True
-    if (base_wc <= 0.05 and wc <= 0.05) or (base_wc >= 0.95 and wc >= 0.95):
+    if (wc_a <= 0.05 and wc_b <= 0.05) or (wc_a >= 0.95 and wc_b >= 0.95):
         return True
-    b_lo, b_hi = base_ci
-    w_lo, w_hi = ci
-    if None not in (b_lo, b_hi, w_lo, w_hi):
-        return not (b_hi < w_lo or w_hi < b_lo)
+    a_lo, a_hi = ci_a
+    b_lo, b_hi = ci_b
+    if None not in (a_lo, a_hi, b_lo, b_hi):
+        return not (a_hi < b_lo or b_hi < a_lo)
     return False
 
 
@@ -2471,7 +2471,7 @@ def recommend_offers(
         )
         sim_tied = bool(
             sim_used
-            and _sim_outcomes_indistinguishable(
+            and _sim_outcomes_close(
                 base_wc,
                 (base_ci_low, base_ci_high),
                 wc,
@@ -2586,8 +2586,9 @@ def recommend_offers(
         if sim_used:
             reasons.append(tr("offer.win_delta", delta=f"{win_delta * 100:+.1f}"))
             if sim_tied:
-                # Verzadigde of overlappende winstkansen: de handmatige punten zijn de
-                # score en breken de gelijke stand via de sorteersleutel.
+                # De sim kan dit offer niet van het huidige bord onderscheiden
+                # (verzadigd of binnen de Wilson-ruis): de heuristische score is dan
+                # de score; de sorteerfunctie gebruikt die ook als tiebreaker.
                 norm_score = heuristic_norm
             else:
                 # Winstkans is leidend; ``score`` blijft een geheel getal 0..100.
@@ -2607,6 +2608,7 @@ def recommend_offers(
                 "enchantment": sim_ench,
                 "size": card.size,
                 "slots": card.slots,
+                "tier": offer_tier,
                 "starting_tier": card.starting_tier,
                 "heroes": card.heroes,
                 "tags": card.tags,
@@ -2629,21 +2631,59 @@ def recommend_offers(
                 "sim_coverage": None if cov is None else round(cov, 4),
                 "sim_used": sim_used,
                 "_heuristic_score": heuristic_norm,
-                "_sim_tied": sim_tied,
+                "_win_ci_low": sim_meta.get("ci_low"),
+                "_win_ci_high": sim_meta.get("ci_high"),
             }
         )
 
-    def _offer_sort_key(r: dict[str, Any]) -> tuple[Any, ...]:
-        delta_key = r["win_chance_delta"] if r["win_chance_delta"] is not None else -2.0
-        heuristic = r.get("_heuristic_score", 0)
-        if r.get("sim_used") and not r.get("_sim_tied"):
-            # Winstkans is leidend; bij een gelijk afgeronde score beslist de exacte
-            # delta, daarna pas de heuristische punten.
-            return (r["score"], delta_key, heuristic, r["synergy_delta"], 2)
-        # Zonder sim of binnen de ruis van de winstkans: heuristische score als tiebreaker.
-        return (r["score"], heuristic, delta_key, r["synergy_delta"], 1)
+    def _offer_cmp(a: dict[str, Any], b: dict[str, Any]) -> int:
+        """Gesimuleerde winstkans leidend; heuristische score als tiebreaker.
 
-    results.sort(key=_offer_sort_key, reverse=True)
+        Vallen twee offers binnen de ruis van hun Wilson-intervallen (of zijn beide
+        verzadigd), dan beslist de heuristische score; anders de winstkansdelta.
+        """
+        a_sim = bool(a.get("sim_used"))
+        b_sim = bool(b.get("sim_used"))
+        if a_sim and b_sim:
+            close = _sim_outcomes_close(
+                a.get("win_chance"),
+                (a.get("_win_ci_low"), a.get("_win_ci_high")),
+                b.get("win_chance"),
+                (b.get("_win_ci_low"), b.get("_win_ci_high")),
+            )
+            if close:
+                ka: tuple[Any, ...] = (
+                    a["_heuristic_score"],
+                    a["win_chance_delta"],
+                    a["synergy_delta"],
+                )
+                kb: tuple[Any, ...] = (
+                    b["_heuristic_score"],
+                    b["win_chance_delta"],
+                    b["synergy_delta"],
+                )
+            else:
+                ka = (a["win_chance_delta"], a["_heuristic_score"], a["synergy_delta"])
+                kb = (b["win_chance_delta"], b["_heuristic_score"], b["synergy_delta"])
+            return (ka > kb) - (ka < kb)
+        # Niet (beide) gesimuleerd: de integer-score eerst, dan heuristiek en delta.
+        ka = (
+            a["score"],
+            1 if a_sim else 0,
+            a["_heuristic_score"],
+            a["win_chance_delta"] if a["win_chance_delta"] is not None else -2.0,
+            a["synergy_delta"],
+        )
+        kb = (
+            b["score"],
+            1 if b_sim else 0,
+            b["_heuristic_score"],
+            b["win_chance_delta"] if b["win_chance_delta"] is not None else -2.0,
+            b["synergy_delta"],
+        )
+        return (ka > kb) - (ka < kb)
+
+    results.sort(key=cmp_to_key(_offer_cmp), reverse=True)
     for rank, r in enumerate(results, start=1):
         r["rank"] = rank
         if rank == 1 and r["score"] >= 55:
@@ -2655,7 +2695,8 @@ def recommend_offers(
         else:
             _set_verdict(r, "verdict.skip", "skip")
         r.pop("_heuristic_score", None)
-        r.pop("_sim_tied", None)
+        r.pop("_win_ci_low", None)
+        r.pop("_win_ci_high", None)
     return results
 
 
@@ -2740,7 +2781,15 @@ def build_purchase_plan(
             level=level,
         )
         base_wc = fresh_base.get("win_chance")
-    rec_map = {r.get("template_id"): r for r in (recommendations or []) if r.get("template_id")}
+    rec_map = {
+        (
+            r.get("template_id"),
+            normalize_enchantment(r.get("enchantment")),
+            str(r.get("tier") or r.get("starting_tier") or ""),
+        ): r
+        for r in (recommendations or [])
+        if r.get("template_id")
+    }
 
     cands: list[dict[str, Any]] = []
     for idx, offer in enumerate(offered_items):
@@ -2754,7 +2803,7 @@ def build_purchase_plan(
             owned_items, idx, card, sim_ench, tier
         )
         price = offer_price(offer, card)
-        rec = rec_map.get(tid)
+        rec = rec_map.get((tid, sim_ench, tier))
         cands.append(
             {
                 "idx": idx,
