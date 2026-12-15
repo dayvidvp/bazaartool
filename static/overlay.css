@@ -1407,3 +1407,123 @@ html.is-collapsed body {
 .win-chip.win-good { color: var(--good); background: rgba(63, 209, 122, 0.12); }
 .win-chip.win-mid { color: var(--warn); background: rgba(244, 164, 66, 0.12); }
 .win-chip.win-bad { color: var(--bad); background: rgba(242, 109, 120, 0.12); }
+
+/* HOME-203: slanker, moderner uiterlijk (compacter, platter, minder randen) */
+:root {
+  --bg: #0b0f15;
+  --surface: #121821;
+  --surface-alt: #19212d;
+  --border: #232c3a;
+}
+
+html,
+body {
+  font-size: 12px;
+  line-height: 1.32;
+}
+
+.shell {
+  border: none;
+  border-radius: 10px;
+}
+
+.header {
+  padding: 5px 8px 4px;
+  border-bottom: none;
+}
+
+.hud-strip {
+  margin-top: 4px;
+  gap: 4px;
+}
+
+.hud-chip {
+  padding: 1px 5px;
+  font-size: 10.5px;
+  border: none;
+  border-radius: 999px;
+}
+
+.pill {
+  padding: 0 6px;
+  border: none;
+}
+
+.icon-btn {
+  width: 22px;
+  height: 20px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+}
+
+.icon-btn:hover,
+.icon-btn.active {
+  background: var(--surface-alt);
+}
+
+.tabs {
+  border-bottom: 1px solid var(--border);
+}
+
+.tab {
+  padding: 5px 4px;
+}
+
+.tab-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.tab[aria-selected="true"]::after,
+.tab.active::after {
+  border-block-end-width: 2px;
+}
+
+.content {
+  padding: 6px 8px 14px;
+  margin-top: 0;
+}
+
+.content::-webkit-scrollbar {
+  width: 4px;
+}
+
+.stack {
+  gap: 5px;
+}
+
+.card {
+  padding: 6px 7px;
+  border-radius: 8px;
+  border-color: transparent;
+  background: var(--surface);
+}
+
+.card-art {
+  width: 28px;
+  height: 28px;
+  border: none;
+}
+
+.card-desc,
+.reasons-mini {
+  font-size: 10.5px;
+}
+
+.reasons-mini {
+  margin-top: 3px;
+}
+
+.stat-tile,
+.stat-card-row,
+.swap-box,
+.battle-vs-card,
+.battle-timeline-box,
+.stats-banner {
+  border-color: transparent;
+}
+
+.resize-grip {
+  opacity: 0.5;
+}
