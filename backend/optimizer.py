@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from functools import cmp_to_key
 from typing import Any
 
-from . import sim_eval
+from . import choice_value, sim_eval
 from .combat_sim import DEFAULT_PLAYER_HP, CombatantSpec, from_monster, from_run_state, simulate
 from .config import MAX_BOARD_SLOTS
 from .gamedata import (
@@ -3310,6 +3310,69 @@ WIN_SIM_RUNS = 200
 WIN_SIM_BUDGET_MS = 150.0  # total for all offered monsters, so the payload stays < ~200 ms
 WIN_LOW = 0.4
 WIN_HIGH = 0.8
+# Uitkomsten die choice_value in winstkanspunten kan waarderen (HOME-213/214).
+_CHOICE_SCORED_TYPES = {
+    "gold",
+    "goud",
+    "cost_gold",
+    "gold_cost",
+    "income",
+    "inkomen",
+    "max_health",
+    "health",
+    "health_max",
+    "hp",
+    "xp",
+    "experience",
+    "item_buff",
+    "buff",
+    "items_get",
+    "item",
+    "items",
+}
+ENC_CHOICE_BUDGET_MS = 150.0
+ENC_CHOICE_RUNS = 60
+
+
+def _rate_encounter_choices(
+    offers: list[dict[str, Any]],
+    gamedata: GameData,
+    *,
+    day: int,
+    player: CombatantSpec | None,
+) -> dict[str, Any]:
+    """Waardeer event-/padopties met choice_value (alleen opties met herkenbare uitkomsten)."""
+    options: list[dict[str, Any]] = []
+    for offer in offers:
+        tid = offer.get("template_id", "")
+        try:
+            enc = gamedata.get_encounter(tid)
+        except Exception:
+            enc = None
+        if enc is None or not enc.description:
+            continue
+        outcomes = choice_value.parse_outcomes(enc.description)
+        if not any(
+            isinstance(o, dict)
+            and str(o.get("type") or o.get("kind") or "").lower() in _CHOICE_SCORED_TYPES
+            for o in outcomes or []
+        ):
+            continue
+        options.append({"id": enc.id, "title": enc.title, "description": enc.description})
+    if not options:
+        return {}
+    try:
+        ctx = choice_value.ValuationContext(
+            gamedata=gamedata,
+            player=player,
+            day=int(day or 1),
+            budget_ms=ENC_CHOICE_BUDGET_MS,
+            runs=ENC_CHOICE_RUNS,
+        )
+        ranked = choice_value.rate_options(options, ctx)
+    except Exception:
+        return {}
+    return {str(v.option_id): v for v in ranked}
 
 
 def encounter_win_chance(
@@ -3393,6 +3456,9 @@ def recommend_encounters(
                 for t in cond_obj.get("Tags") or []:
                     skill_wanted_tags.add(t)
 
+    choice_values = _rate_encounter_choices(
+        offered_encounters, gamedata, day=day, player=player
+    )
     results: list[dict[str, Any]] = []
     for offer in offered_encounters:
         tid = offer.get("template_id", "")
@@ -3535,6 +3601,17 @@ def recommend_encounters(
                 # Niet-gesimuleerde effecten onderschatten de speler: toon dat expliciet
                 reasons.insert(0, tr("enc.sim_unsupported", n=n_unsup))
 
+        cv_val = choice_values.get(str(enc.id))
+        if cv_val is not None and cv_val.affordable and cv_val.parts:
+            cv_reason = tr("enc.choice_value", value=f"{float(cv_val.value):+.1f}")
+            if enc.card_type == "TCardEncounterStep":
+                # Opties van een event/keuze: de waardering in winstkanspunten is leidend.
+                score = 38.0 + max(-35.0, min(60.0, float(cv_val.value)))
+                reasons.insert(0, cv_reason)
+            else:
+                score += max(-25.0, min(25.0, float(cv_val.value)))
+                reasons.append(cv_reason)
+
         if not reasons:
             reasons.append(enc.description or tr("enc.generic"))
 
@@ -3556,6 +3633,12 @@ def recommend_encounters(
                 "confidence": offer.get("confidence", 100.0),
                 "score": norm_score,
                 "reasons": list(dict.fromkeys(reasons))[:4],
+                "choice_value": cv_val.to_dict() if cv_val is not None else None,
+                "win_chance_delta": (
+                    round(float(cv_val.value) / 100.0, 4)
+                    if cv_val is not None and cv_val.parts
+                    else None
+                ),
                 "win_rate": win["win_rate"] if win else None,
                 "win_ci_low": win["ci_low"] if win else None,
                 "win_ci_high": win["ci_high"] if win else None,

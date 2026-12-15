@@ -48,3 +48,7 @@ Er is geen code overgenomen; de implementatie is eigen werk.
 `sellPlays`, `rankEnchant`) uit **Egecan33/bazaar-companion** (<https://github.com/Egecan33/bazaar-companion>, MIT):
 poolafleiding voor reroll, verwachte beste trekking (E[max van N]), verkoopredenen en enchantment-rangschikking.
 De implementatie is eigen werk bovenop `sim_eval`; er is geen JavaScript-code overgenomen.
+
+`backend/plan.py` volgt het idee van een genummerd stappenplan per scherm uit `src/view.mjs`
+van **Egecan33/bazaar-companion** (<https://github.com/Egecan33/bazaar-companion>, MIT), opgebouwd uit de
+bestaande adviezen (`purchase_plan`, `shop_advice`, `choice_value`, `optimization`). Er is geen code overgenomen.
