@@ -84,9 +84,9 @@ class TestShopPlan(unittest.TestCase):
             "health_max": 300,
             "phase": "EncounterState",
             "board": [
-                _item("a", "anchor", "Anchor", 0),
-                _item("w", "weak", "Weak", 2),
-                _item("j", "junk", "Junk", 3),
+                _item("a", "anchor", "Anchor", 3),
+                _item("w", "weak", "Weak", 5),
+                _item("j", "junk", "Junk", 6),
             ],
             "stash": [],
             "offered_items": [
@@ -187,7 +187,7 @@ class TestShopPlan(unittest.TestCase):
             "Verkoop Junk: maakt plaats voor een sterker item (Strong1) · verkoopprijs 1 goud.",
         )
         self.assertEqual(sell["targets"][0]["instance_id"], "j")
-        self.assertEqual(sell["positions"][0], {"row": "board", "socket": 3, "slots": 1, "grid": 4})
+        self.assertEqual(sell["positions"][0], {"row": "board", "socket": 6, "slots": 1, "grid": 10})
         self.assertAlmostEqual(sell["win_chance_delta"], -0.02)
 
         self.assertEqual(buy["text"], "Koop Piranha (plek 2, 6 goud).")
@@ -196,7 +196,7 @@ class TestShopPlan(unittest.TestCase):
         self.assertEqual(buy["targets"][0]["template_id"], "piranha")
         self.assertEqual(buy["targets"][0]["slot"], 2)
         self.assertIn({"row": "shop", "socket": 1, "slots": 1, "grid": 10}, buy["positions"])
-        self.assertIn({"row": "plan", "socket": 1, "slots": 1, "grid": 4}, buy["positions"])
+        self.assertIn({"row": "plan", "socket": 4, "slots": 1, "grid": 10}, buy["positions"])
 
         self.assertEqual(stash["text"], "Zet Weak in de stash.")
         # Junk wordt verkocht en mag niet ook nog eens naar de stash.

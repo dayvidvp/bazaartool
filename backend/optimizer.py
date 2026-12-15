@@ -14,7 +14,7 @@ from typing import Any
 
 from . import choice_value, sim_eval
 from .combat_sim import DEFAULT_PLAYER_HP, CombatantSpec, from_monster, from_run_state, simulate
-from .config import MAX_BOARD_SLOTS
+from .config import MAX_BOARD_SLOTS, board_offset
 from .gamedata import (
     CardItem,
     GameData,
@@ -1874,8 +1874,10 @@ def optimize_placement(
     cur_starts: list[int] = []
     used_sockets: set[int] = set()
     valid_sockets = True
+    # Sockets uit het spel zijn absoluut (10-raster); de optimizer rekent relatief (HOME-226).
+    offset = board_offset(max_slots)
     for o, c in current_board_pairs:
-        s0 = int(o.socket)
+        s0 = int(o.socket) - offset
         span = range(s0, s0 + max(1, c.slots))
         if s0 < 0 or s0 + max(1, c.slots) > max_slots or any(s in used_sockets for s in span):
             valid_sockets = False

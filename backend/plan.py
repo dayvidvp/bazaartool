@@ -23,6 +23,7 @@ from typing import Any, Sequence
 
 from . import choice_value, shop_advice
 from .combat_sim import from_run_state
+from .config import board_offset
 from .gamedata import ENCHANTMENT_NAMES
 from .i18n import get_language, t as _translate
 
@@ -156,12 +157,17 @@ def _target(
 
 
 def _board_grid(snap: SimpleNamespace, target_positions: Sequence[dict[str, Any]] = ()) -> int:
-    grid = int(snap.max_board_slots or 10)
-    for item in list(snap.board) + list(target_positions):
-        sock = _item_get(item, "socket")
-        if isinstance(sock, int):
-            grid = max(grid, sock + int(_item_get(item, "slots", 1) or 1))
-    return max(1, min(10, grid))
+    """Bord-sockets zijn absoluut op het 10-raster (HOME-226): het raster is altijd 10."""
+    return 10
+
+
+def _rel_slot(snap: SimpleNamespace, socket: Any) -> int | None:
+    """Plaatsnummer voor de speler (1 = meest linkse vrijgespeelde slot)."""
+    return socket - _offset(snap) + 1 if isinstance(socket, int) else None
+
+
+def _offset(snap: SimpleNamespace) -> int:
+    return board_offset(snap.max_board_slots)
 
 
 def _offer_positions(snap: SimpleNamespace, template_id: str | None, slot: int | None, slots: int) -> list[dict[str, Any]]:
@@ -179,7 +185,7 @@ def _offer_positions(snap: SimpleNamespace, template_id: str | None, slot: int |
             break
     if slot is not None:
         positions.append(
-            {"row": "plan", "socket": int(slot), "slots": int(slots or 1), "grid": _board_grid(snap)}
+            {"row": "plan", "socket": _offset(snap) + int(slot), "slots": int(slots or 1), "grid": _board_grid(snap)}
         )
     return positions
 
@@ -563,7 +569,7 @@ def _shop_plan(
                         title=old_title,
                         template_id=_item_get(board_item, "template_id") if board_item else None,
                         instance_id=_item_get(board_item, "instance_id") if board_item else None,
-                        slot=_item_get(board_item, "socket") if board_item else None,
+                        slot=_rel_slot(snap, _item_get(board_item, "socket")) if board_item else None,
                     )
                 ],
                 positions=_board_item_positions(
@@ -588,7 +594,7 @@ def _shop_plan(
             slots = int(t.get("slots") or 1)
             if iid in board_by_id:
                 old = board_by_id[iid]
-                if slot_start is not None and _item_get(old, "socket") != slot_start:
+                if slot_start is not None and _item_get(old, "socket") != _offset(snap) + int(slot_start):
                     board_steps.append(
                         _step(
                             "shop",
@@ -607,7 +613,7 @@ def _shop_plan(
                             positions=[
                                 {
                                     "row": "plan",
-                                    "socket": int(slot_start),
+                                    "socket": _offset(snap) + int(slot_start),
                                     "slots": slots,
                                     "grid": _board_grid(snap),
                                 }
@@ -635,7 +641,7 @@ def _shop_plan(
                             [
                                 {
                                     "row": "plan",
-                                    "socket": int(slot_start),
+                                    "socket": _offset(snap) + int(slot_start),
                                     "slots": slots,
                                     "grid": _board_grid(snap),
                                 }
@@ -664,7 +670,7 @@ def _shop_plan(
                             title=title,
                             template_id=_item_get(old, "template_id"),
                             instance_id=iid,
-                            slot=_item_get(old, "socket"),
+                            slot=_rel_slot(snap, _item_get(old, "socket")),
                         )
                     ],
                     positions=_board_item_positions(snap, iid),

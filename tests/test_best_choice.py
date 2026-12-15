@@ -95,34 +95,41 @@ class TestBestChoice(unittest.TestCase):
         self.assertAlmostEqual(y2, 720, delta=6)
 
     def test_start_board_is_centered_on_unlocked_slots(self) -> None:
-        # HOME-203: een 4-slots startbord staat in het midden, niet links op het 10-raster.
+        # HOME-226: sockets zijn absoluut; een 4-slots bord (sockets 3..6) staat in het midden.
         w, h = 2560, 1440
-        x1, _, _, _ = mark_rect({"row": "board", "socket": 0, "slots": 1, "grid": 4}, w, h)
-        _, _, x2, _ = mark_rect({"row": "board", "socket": 3, "slots": 1, "grid": 4}, w, h)
+        x1, _, _, _ = mark_rect({"row": "board", "socket": 3, "slots": 1}, w, h)
+        _, _, x2, _ = mark_rect({"row": "board", "socket": 6, "slots": 1}, w, h)
         self.assertAlmostEqual((x1 + x2) / 2, w / 2, delta=1)
-        # Zonder grid blijft het 10-slots raster (winkel).
+        # Bord en winkel delen hetzelfde 10-raster.
         self.assertEqual(
-            mark_rect({"row": "shop", "socket": 3, "slots": 1}, w, h),
-            mark_rect({"row": "shop", "socket": 3, "slots": 1, "grid": 10}, w, h),
+            mark_rect({"row": "shop", "socket": 3, "slots": 1}, w, h)[::2],
+            mark_rect({"row": "board", "socket": 3, "slots": 1, "grid": 10}, w, h)[::2],
         )
 
-    def test_board_marks_carry_unlocked_grid(self) -> None:
+    def test_four_slot_board_plan_uses_absolute_sockets(self) -> None:
+        # HOME-226: 4-slots bord = sockets 3..6; de optimizer geeft relatieve slots 0..3.
         def owned(iid: str, socket: int) -> dict:
             return {"instance_id": iid, "socket": socket, "slots": 1}
 
-        state = {"max_board_slots": 4, "board": [owned("a", 0), owned("out", 1)],
+        state = {"max_board_slots": 4,
+                 "board": [owned("a", 3), owned("b", 4), owned("out", 5)],
                  "stash": [owned("new", 0)]}
         opt = {"score_delta": 2, "recommended_board": [
-            {"instance_id": "new", "slot_start": 0, "slots": 1, "title": "new"},
-            {"instance_id": "a", "slot_start": 1, "slots": 1, "title": "a"},
+            {"instance_id": "a", "slot_start": 0, "slots": 1, "title": "a"},
+            {"instance_id": "new", "slot_start": 1, "slots": 1, "title": "new"},
+            {"instance_id": "b", "slot_start": 2, "slots": 1, "title": "b"},
         ]}
         marks = best_marks(state, {"optimization": opt})
-        self.assertEqual(marks["plan"]["grid"], 4)
-        self.assertEqual({i["grid"] for i in marks["plan"]["items"]}, {4})
-        self.assertEqual([f["grid"] for f in marks["frames"]], [4])
-        # Items buiten de gemelde capaciteit verruimen het raster (state loopt achter).
-        state["board"].append(owned("far", 5))
-        self.assertEqual(best_marks(state, {"optimization": opt})["plan"]["grid"], 6)
+        items = marks["plan"]["items"]
+        self.assertEqual([i["socket"] for i in items], [3, 4, 5])
+        self.assertEqual({i["grid"] for i in items}, {10})
+        self.assertEqual(
+            [i["text"] for i in items], ["a\nblijft", "new\nuit stash", "b\nvan plek 2"]
+        )
+        self.assertEqual([(f["socket"], f["grid"]) for f in marks["frames"]], [(5, 10)])
+        # Klopt het bord al, dan verdwijnt de strook.
+        done = {**state, "board": [owned("a", 3), owned("new", 4), owned("b", 5)], "stash": []}
+        self.assertNotIn("plan", best_marks(done, {"optimization": opt}))
 
     def test_plan_boxes_hug_the_text(self) -> None:
         # HOME-203: geen vast zwart blok over de hele planrij, alleen een vlakje om de tekst.

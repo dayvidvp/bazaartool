@@ -21,6 +21,7 @@ from .best_choice import best_marks
 from .builds_store import BuildsStore
 from .combat_sim import CombatantSpec, from_run_state
 from .config import (
+    board_offset,
     BAZAAR_DATA_DIR,
     DATA_DIR,
     GAME_DATA_DB,
@@ -1425,8 +1426,10 @@ async def api_apply_optimization() -> dict[str, Any]:
         for it in rec_board
         if it.get("instance_id")
     ]
+    # Optimizer-slots zijn relatief; het bord in RunState gebruikt absolute sockets (HOME-226).
+    offset = board_offset(c.state.effective_max_slots())
     board_slots = [
-        int(it.get("slot_start", 0))
+        offset + int(it.get("slot_start", 0))
         for it in rec_board
         if it.get("instance_id")
     ]
