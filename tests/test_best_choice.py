@@ -4,6 +4,7 @@ import unittest
 
 from backend.best_choice import best_marks, mark_rect
 from backend.i18n import set_language
+from backend.marker_overlay import draw
 
 SHOP_RECS = [
     {"template_id": "gone", "title": "Weg", "slots": 1, "verdict_level": "best"},
@@ -92,6 +93,85 @@ class TestBestChoice(unittest.TestCase):
         self.assertAlmostEqual(x2 - x1, 141, delta=3)
         self.assertAlmostEqual(y1, 445, delta=6)
         self.assertAlmostEqual(y2, 720, delta=6)
+
+    def test_start_board_is_centered_on_unlocked_slots(self) -> None:
+        # HOME-203: een 4-slots startbord staat in het midden, niet links op het 10-raster.
+        w, h = 2560, 1440
+        x1, _, _, _ = mark_rect({"row": "board", "socket": 0, "slots": 1, "grid": 4}, w, h)
+        _, _, x2, _ = mark_rect({"row": "board", "socket": 3, "slots": 1, "grid": 4}, w, h)
+        self.assertAlmostEqual((x1 + x2) / 2, w / 2, delta=1)
+        # Zonder grid blijft het 10-slots raster (winkel).
+        self.assertEqual(
+            mark_rect({"row": "shop", "socket": 3, "slots": 1}, w, h),
+            mark_rect({"row": "shop", "socket": 3, "slots": 1, "grid": 10}, w, h),
+        )
+
+    def test_board_marks_carry_unlocked_grid(self) -> None:
+        def owned(iid: str, socket: int) -> dict:
+            return {"instance_id": iid, "socket": socket, "slots": 1}
+
+        state = {"max_board_slots": 4, "board": [owned("a", 0), owned("out", 1)],
+                 "stash": [owned("new", 0)]}
+        opt = {"score_delta": 2, "recommended_board": [
+            {"instance_id": "new", "slot_start": 0, "slots": 1, "title": "new"},
+            {"instance_id": "a", "slot_start": 1, "slots": 1, "title": "a"},
+        ]}
+        marks = best_marks(state, {"optimization": opt})
+        self.assertEqual(marks["plan"]["grid"], 4)
+        self.assertEqual({i["grid"] for i in marks["plan"]["items"]}, {4})
+        self.assertEqual([f["grid"] for f in marks["frames"]], [4])
+        # Items buiten de gemelde capaciteit verruimen het raster (state loopt achter).
+        state["board"].append(owned("far", 5))
+        self.assertEqual(best_marks(state, {"optimization": opt})["plan"]["grid"], 6)
+
+    def test_plan_boxes_hug_the_text(self) -> None:
+        # HOME-203: geen vast zwart blok over de hele planrij, alleen een vlakje om de tekst.
+        canvas = _FakeCanvas()
+        marks = {"frames": [], "banner": [], "plan": {
+            "title": "BESTE BORD +2", "grid": 4,
+            "items": [{"row": "plan", "socket": 0, "slots": 1, "grid": 4, "text": "a\nblijft", "tone": "skip"}],
+        }}
+        draw(canvas, marks, 2560, 1440)
+        rects = [c for kind, c, _ in canvas.items if kind == "rect"]
+        self.assertEqual(len(rects), 2)
+        row_h = round((0.778 - 0.718) * 1440)
+        for x1, y1, x2, y2 in rects:
+            self.assertLess(y2 - y1, row_h)
+        # De titel staat links van het gecentreerde 4-slots bord, niet van slot 0 op het 10-raster.
+        title_x = next(c[0] for kind, c, kw in canvas.items if kind == "text" and kw["text"].startswith("BESTE"))
+        self.assertGreater(title_x, mark_rect({"row": "plan", "socket": 0, "slots": 1}, 2560, 1440)[0])
+
+
+class _FakeCanvas:
+    """Minimale Tk-canvas: bbox schat tekstmaat uit lettergrootte en regels."""
+
+    def __init__(self) -> None:
+        self.items: list[tuple[str, tuple, dict]] = []
+
+    def delete(self, _tag: str) -> None:
+        self.items.clear()
+
+    def create_text(self, x, y, **kw):
+        self.items.append(("text", (x, y), kw))
+        return len(self.items) - 1
+
+    def create_rectangle(self, x1, y1, x2, y2, **kw):
+        self.items.append(("rect", (x1, y1, x2, y2), kw))
+        return len(self.items) - 1
+
+    def bbox(self, item):
+        _, (x, y), kw = self.items[item]
+        size = abs(kw["font"][1])
+        lines = kw["text"].split("\n")
+        w = max(len(line) for line in lines) * size * 0.6
+        h = len(lines) * size * 1.3
+        anchor = kw.get("anchor", "center")
+        x1 = x - w if "e" in anchor else x if "w" in anchor else x - w / 2
+        y1 = y if "n" in anchor else y - h if "s" in anchor else y - h / 2
+        return round(x1), round(y1), round(x1 + w), round(y1 + h)
+
+    def tag_lower(self, *_args) -> None:
+        pass
 
 
 if __name__ == "__main__":
