@@ -130,3 +130,12 @@ def save_settings(settings: dict[str, Any]) -> None:
         json.dumps(settings, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+
+
+def board_offset(max_slots: int | None) -> int:
+    """Eerste absolute socket (10-raster) van het bord: het spel centreert 4/6/8/10 slots.
+
+    Optimizer-slots zijn relatief (0..max-1); absoluut = board_offset + relatief (HOME-226).
+    """
+    n = max(1, min(MAX_BOARD_SLOTS, int(max_slots or MAX_BOARD_SLOTS)))
+    return (MAX_BOARD_SLOTS - n) // 2

@@ -256,6 +256,7 @@ class TestOptimizerHysteresis(unittest.TestCase):
     def test_api_optimize_board_and_apply_match_displayed_proposal(self) -> None:
         """/api/optimize-board en /api/apply-optimization gebruiken hetzelfde voorstel als /api/state."""
         from fastapi.testclient import TestClient
+        from backend.config import board_offset
         from backend.main import app, get_ctx
 
         with TestClient(app) as client:
@@ -264,10 +265,10 @@ class TestOptimizerHysteresis(unittest.TestCase):
 
             c = get_ctx()
             c.state.board = [
-                self._owned("s1", "Slingshot", socket=0, section="Player"),
-                self._owned("s2", "Slingshot", socket=1, section="Player"),
-                self._owned("b1", "Badblocker", socket=2, section="Player"),
-                self._owned("b2", "Badblocker", socket=3, section="Player"),
+                self._owned("s1", "Slingshot", socket=3, section="Player"),
+                self._owned("s2", "Slingshot", socket=4, section="Player"),
+                self._owned("b1", "Badblocker", socket=5, section="Player"),
+                self._owned("b2", "Badblocker", socket=6, section="Player"),
             ]
             c.state.stash = [
                 self._owned("s3", "Slingshot", socket=0, section="Storage"),
@@ -279,10 +280,10 @@ class TestOptimizerHysteresis(unittest.TestCase):
 
             # Wissel bord/stash-indeling en volgorde; /api/optimize-board moet hetzelfde bord tonen.
             c.state.board = [
-                self._owned("s3", "Slingshot", socket=0, section="Player"),
-                self._owned("b2", "Badblocker", socket=1, section="Player"),
-                self._owned("b1", "Badblocker", socket=2, section="Player"),
-                self._owned("s2", "Slingshot", socket=3, section="Player"),
+                self._owned("s3", "Slingshot", socket=3, section="Player"),
+                self._owned("b2", "Badblocker", socket=4, section="Player"),
+                self._owned("b1", "Badblocker", socket=5, section="Player"),
+                self._owned("s2", "Slingshot", socket=6, section="Player"),
             ]
             c.state.stash = [
                 self._owned("s1", "Slingshot", socket=0, section="Storage"),
@@ -300,7 +301,7 @@ class TestOptimizerHysteresis(unittest.TestCase):
                 (it["instance_id"], int(it["socket"]))
                 for it in applied["state"]["board"]
             ]
-            self.assertEqual(applied_board, shown)
+            self.assertEqual(applied_board, [(iid, board_offset(4) + s) for iid, s in shown])
             self.assertFalse(applied["optimization"]["has_changes"])
 
 

@@ -6,6 +6,9 @@ bord is gecentreerd op het aantal vrijgespeelde slots (4/6/8/10, HOME-203). Kaar
 zonder bekende socket (OCR/handmatig) en skills/encounters krijgen geen kader
 maar een regel in de banner: hun plek op het scherm is niet bekend.
 
+Alle bord-sockets (bord, plan, kaders) zijn absoluut op het 10-raster; de optimizer
+geeft relatieve slots, die met ``board_offset`` worden omgezet (HOME-226).
+
 Het beste bord (HOME-196) verschijnt als strook onder de bordrij, op hetzelfde
 raster: elk vak staat recht onder de plek waar dat item hoort.
 """
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .config import board_offset
 from .i18n import tr
 
 SLOT_W = 0.0979
@@ -38,17 +42,6 @@ def mark_rect(mark: dict[str, Any], width: int, height: int) -> tuple[int, int, 
     x1 = width / 2 + (mark["socket"] - grid / 2) * pitch
     y1, y2 = ROW_Y[mark["row"]]
     return round(x1), round(y1 * height), round(x1 + mark["slots"] * pitch), round(y2 * height)
-
-
-def _board_grid(state: dict[str, Any], target: list[dict[str, Any]] = ()) -> int:
-    """Aantal bordslots waarop het spel de bordrij centreert (startborden < 10)."""
-    grid = state.get("max_board_slots") or GRID
-    for o in state.get("board") or []:
-        if isinstance(o.get("socket"), int):
-            grid = max(grid, o["socket"] + (o.get("slots") or 1))
-    for t in target:
-        grid = max(grid, t["slot_start"] + (t.get("slots") or 1))
-    return max(1, min(GRID, grid))
 
 
 def _tone(rec: dict[str, Any]) -> str:
@@ -84,23 +77,24 @@ def _board_plan(state: dict[str, Any], opt: dict[str, Any]) -> tuple[dict | None
     if any(t.get("instance_id") not in board and t.get("instance_id") not in stash for t in target):
         return None, []
 
+    offset = board_offset(state.get("max_board_slots") or opt.get("max_slots"))
     items: list[dict[str, Any]] = []
     for t in target:
         current = board.get(t.get("instance_id"))
+        absolute = offset + t["slot_start"]
         if current is None:
             tone, note = "stash", tr("marks.from_stash")
-        elif current["socket"] != t["slot_start"]:
-            tone, note = "best", tr("marks.from_slot", slot=current["socket"] + 1)
+        elif current["socket"] != absolute:
+            # Plaatsnummer voor de speler: 1 = meest linkse vrijgespeelde slot.
+            tone, note = "best", tr("marks.from_slot", slot=current["socket"] - offset + 1)
         else:
             tone, note = "skip", tr("marks.stays")
         items.append(
-            {"row": "plan", "socket": t["slot_start"], "slots": t.get("slots") or 1,
+            {"row": "plan", "socket": absolute, "slots": t.get("slots") or 1, "grid": GRID,
              "text": f"{t.get('title', '')}\n{note}", "tone": tone}
         )
 
-    grid = _board_grid(state, target)
-    for item in items:
-        item["grid"] = grid
+    grid = GRID
     kept = {t.get("instance_id") for t in target}
     leaving = [
         {"row": "board", "socket": o["socket"], "slots": o.get("slots") or 1, "grid": grid,
@@ -156,7 +150,7 @@ def best_marks(state: dict[str, Any], recs: dict[str, Any]) -> dict[str, Any]:
         if owned:
             frames.append(
                 {"row": "board", "socket": owned["socket"], "slots": owned.get("slots") or 1,
-                 "grid": _board_grid(state), "text": tr("marks.best_target"), "tone": _tone(top)}
+                 "grid": GRID, "text": tr("marks.best_target"), "tone": _tone(top)}
             )
         elif top.get("title"):
             banner.append(_line("marks.target_line", top))
