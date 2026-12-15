@@ -276,6 +276,36 @@ class PositionalRule:
 
 
 @dataclass
+class StructSection:
+    """Gestructureerde ``Abilities``/``Auras`` van een kaart of enchantment (ruwe speldata, voor de gevechtssimulator)."""
+
+    abilities: dict[str, dict[str, Any]] = field(default_factory=dict)
+    auras: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # tier -> (ability-ids, aura-ids) die in die tier actief zijn
+    tier_ids: dict[str, tuple[list[str], list[str]]] = field(default_factory=dict)
+    # eigen attributen per tier (enchantments hebben per tier eigen waarden); leeg voor de basiskaart
+    tier_attrs: dict[str, dict[str, Any]] = field(default_factory=dict)
+    source: str = ""  # "" = basiskaart, anders enchantment-naam
+
+
+def _make_struct_section(raw: dict[str, Any], source: str = "") -> StructSection:
+    abilities = {str(k): v for k, v in (raw.get("Abilities") or {}).items() if isinstance(v, dict)}
+    auras = {str(k): v for k, v in (raw.get("Auras") or {}).items() if isinstance(v, dict)}
+    tier_ids: dict[str, tuple[list[str], list[str]]] = {}
+    tier_attrs: dict[str, dict[str, Any]] = {}
+    for tier, tdata in (raw.get("Tiers") or {}).items():
+        if not isinstance(tdata, dict):
+            continue
+        tier_ids[tier] = (
+            [str(i) for i in tdata.get("AbilityIds") or []],
+            [str(i) for i in tdata.get("AuraIds") or []],
+        )
+        if source:
+            tier_attrs[tier] = dict(tdata.get("Attributes") or {})
+    return StructSection(abilities, auras, tier_ids, tier_attrs, source)
+
+
+@dataclass
 class EnchantmentSpec:
     name: str
     tags: list[str] = field(default_factory=list)
@@ -288,6 +318,7 @@ class EnchantmentSpec:
     adds_combat: bool = False
     adds_multicast: int = 0
     doubles_effect: bool = False
+    structure: StructSection | None = None
 
 
 @dataclass
@@ -316,6 +347,7 @@ class CardItem:
     active_enchantment: str = ""
     wants_heated: bool = False
     wants_chilled: bool = False
+    structure: list[StructSection] = field(default_factory=list)
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -360,6 +392,7 @@ class SkillCard:
     section_rules: list[SkillSectionRule] = field(default_factory=list)
     is_playable: bool = True
     art_key: str = ""
+    structure: list[StructSection] = field(default_factory=list)
 
     def to_summary(self) -> dict[str, Any]:
         return {
@@ -733,6 +766,7 @@ class GameData:
             section_rules=sec_rules,
             is_playable=is_playable,
             art_key=str(raw.get("ArtKey") or "").strip(),
+            structure=[_make_struct_section(raw)],
         )
 
     def _parse_encounter(
@@ -863,6 +897,7 @@ class GameData:
                 adds_combat=e_combat,
                 adds_multicast=adds_mc,
                 doubles_effect=doubles,
+                structure=_make_struct_section(edata, ename),
             )
 
         tt_l = " ".join(tooltips).lower()
@@ -911,6 +946,7 @@ class GameData:
             enchantments=enchantments,
             wants_heated=wants_heated,
             wants_chilled=wants_chilled,
+            structure=[_make_struct_section(raw)],
         )
 
     def _extract_section_effects(
@@ -1133,6 +1169,7 @@ class GameData:
                 active_enchantment=ench,
                 wants_heated=card.wants_heated,
                 wants_chilled=card.wants_chilled,
+                structure=list(card.structure),
             )
         else:
             eff = CardItem(
@@ -1160,6 +1197,7 @@ class GameData:
                 active_enchantment=ench,
                 wants_heated=card.wants_heated,
                 wants_chilled=card.wants_chilled,
+                structure=list(card.structure) + ([spec.structure] if spec.structure else []),
             )
 
         self._effective_cache[key] = eff

@@ -738,6 +738,27 @@ class TestHome201Mechanics(unittest.TestCase):
         self.assertEqual(g.sides[1].burn, 3.0)
 
 
+def tooltip_parser(fn):
+    """Draai een test met de tooltip-parser (terugval) in plaats van de gestructureerde Abilities/Auras (HOME-206).
+
+    Deze HOME-199..201-tests controleren de interne weergave van de tooltip-parser; die blijft de terugval voor
+    kaarten zonder volledig vertaalbare structuur. Het gedrag van de gestructureerde route staat in
+    ``TestStructuredEffects``.
+    """
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(self, *a, **kw):
+        prev = cs.USE_STRUCTURED
+        cs.USE_STRUCTURED = False
+        try:
+            return fn(self, *a, **kw)
+        finally:
+            cs.USE_STRUCTURED = prev
+
+    return wrapper
+
+
 class TestWithGameData(unittest.TestCase):
     """Uses the real GameData.db when present (skipped otherwise)."""
 
@@ -764,6 +785,7 @@ class TestWithGameData(unittest.TestCase):
             self.assertLess(r.elapsed_ms, 250)
             self.assertTrue(0.0 <= r.ci_low <= r.win_rate <= r.ci_high <= 1.0)
 
+    @tooltip_parser
     def test_home199_items_use_gamedata_values_without_unsupported_combat_lines(self):
         by_title = {c.title: c for c in self.gd.playable_items}
 
@@ -820,6 +842,7 @@ class TestWithGameData(unittest.TestCase):
         self.assertEqual(spec("Cooler", "Silver", "")[1], {})
         self.assertEqual([e.kind for e in spec("Cooler", "Silver", "")[0].on_use if not e.condition], ["shield"])
 
+    @tooltip_parser
     def test_home199_board_simulates_without_unsupported_effects(self):
         by_title = {c.title: c for c in self.gd.playable_items}
         board = [
@@ -842,6 +865,7 @@ class TestWithGameData(unittest.TestCase):
         self.assertEqual(r2.win_rate, 1.0)
 
 
+    @tooltip_parser
     def test_home200_refractor_and_enraged_gamedata_values(self):
         by_title = {c.title: c for c in self.gd.playable_items}
 
@@ -930,6 +954,7 @@ class TestWithGameData(unittest.TestCase):
         self.assertEqual(uns, {})
         self.assertTrue(any(m.attr == "crit" and m.amount == 100.0 and m.condition == "not_enraged" for m in knife.mods))
 
+    @tooltip_parser
     def test_home200_rage_skills_cdr_from_data(self):
         by_skill = {s.title: s for s in self.gd.playable_skills}
 
@@ -1028,6 +1053,7 @@ class TestWithGameData(unittest.TestCase):
         fight._start_enrage(0, 0)
         self.assertAlmostEqual(fight._item_rate(fight.sides[0], fight.sides[0].items[0]), 1.0)
 
+    @tooltip_parser
     def test_home201_flying_and_heat_items_use_gamedata_values(self):
         by_title = {c.title: c for c in self.gd.playable_items}
 
@@ -1188,6 +1214,98 @@ class TestHome202Recommendations(unittest.TestCase):
         r = recommend_encounters("Vanessa", [], offers, [], self.gd, day=3, player=bad)[0]
         self.assertEqual(r["win_unsupported"], {**base, "Odd: Gain 5 gold": 1})
         self.assertIn(tr("enc.sim_unsupported", n=len(base) + 1), r["reasons"])
+
+
+
+
+class TestStructuredEffects(unittest.TestCase):
+    """Gevechtseffecten uit de gestructureerde Abilities/Auras van GameData.db (HOME-206)."""
+
+    @classmethod
+    def setUpClass(cls):
+        from backend import config
+        from backend.gamedata import GameData
+
+        if not config.GAME_DATA_DB.exists():
+            raise unittest.SkipTest("GameData.db niet gevonden")
+        cls.gd = GameData(config.GAME_DATA_DB)
+        cls.tags = cs._all_tags(cls.gd)
+        cls.by_title = {c.title: c for c in cls.gd.playable_items}
+
+    def spec(self, title: str, tier: str = ""):
+        c = self.by_title[title]
+        uns: dict[str, int] = {}
+        return cs.item_spec_from_card(c, tier or c.starting_tier, 0, "", uns, self.tags), uns
+
+    def test_structured_route_is_used_and_covers_most_items(self):
+        items = [c for c in self.gd.playable_items if c.is_combat_item]
+        ok = 0
+        for c in items:
+            uns: dict[str, int] = {}
+            cs.item_spec_from_card(c, "", 0, "", uns, self.tags)
+            ok += 0 if uns else 1
+        self.assertGreaterEqual(ok / len(items), 0.90)
+        skills = list(self.gd.playable_skills)
+        sk_ok = sum(0 if self._skill_unsupported(s) else 1 for s in skills)
+        self.assertGreaterEqual(sk_ok / len(skills), 0.85)
+
+    def _skill_unsupported(self, skill) -> dict:
+        uns: dict[str, int] = {}
+        cs._skill_triggers(skill, uns, self.tags)
+        return uns
+
+    def test_bomb_destroys_itself_and_triggers_on_destroyed(self):
+        fb, uns = self.spec("Fire Bomb", "Bronze")
+        self.assertEqual(uns, {})
+        self.assertTrue(fb.structured)
+        self.assertEqual([e.kind for e in fb.on_use], ["destroy_card"])
+        self.assertEqual((fb.triggers[0].event, fb.triggers[0].effect.kind, fb.triggers[0].effect.amount), ("destroyed", "burn", 6.0))
+        fight = cs._Fight(cs.CombatantSpec("P", 100, items=[fb]), cs.CombatantSpec("M", 100), random.Random(0))
+        fight.use_item(fight.sides[0].items[0])
+        self.assertTrue(fight.sides[0].items[0].destroyed)
+        self.assertEqual(fight.sides[1].burn, 6.0)
+
+    def test_refractor_behaves_like_before(self):
+        ref, uns = self.spec("Refractor", "Bronze")
+        self.assertEqual(uns, {})
+        self.assertTrue(ref.structured)
+        fight = cs._Fight(cs.CombatantSpec("P", 1000, items=[ref]), cs.CombatantSpec("M", 1000), random.Random(0))
+        fight.apply(None, 0, cs.Effect("burn", 5), False, 0)
+        fight.use_item(fight.sides[0].items[0])
+        self.assertEqual(fight.sides[1].hp, 962.0)  # 30 + 8 (burn-trigger, Bronze)
+
+    def test_sell_trigger_is_not_a_combat_effect(self):
+        sb, uns = self.spec("Spiked Buckler", "Silver")
+        self.assertEqual(uns, {})  # "When you sell this" is niet relevant voor gevecht
+
+    def test_conditional_slow_reload_needs_a_different_potion(self):
+        bb, uns = self.spec("Broken Bottle")
+        self.assertEqual(uns, {})
+        p = cs.CombatantSpec("P", 1000, items=[bb])
+        m = cs.CombatantSpec("M", 100000, items=[cs.ItemSpec("Dummy", 60000)])
+        prev = cs.MAX_FIGHT_S
+        cs.MAX_FIGHT_S = 25.0  # vóór de sandstorm
+        try:
+            fight = cs._Fight(p, m, random.Random(0))
+            fight.run()
+        finally:
+            cs.MAX_FIGHT_S = prev
+        self.assertEqual(100000 - fight.sides[1].hp, 20.0)  # eenmalig schot (AmmoMax 1), geen herlaad door zichzelf
+
+    def test_monsters_use_structured_effects(self):
+        monsters = [m for m in self.gd.monsters_by_encounter_id.values() if m.items]
+        ok = sum(0 if cs.from_monster(m, self.gd).unsupported else 1 for m in monsters)
+        self.assertGreaterEqual(ok / len(monsters), 0.70)
+
+    def test_tooltip_fallback_still_available(self):
+        prev = cs.USE_STRUCTURED
+        cs.USE_STRUCTURED = False
+        try:
+            fb, uns = self.spec("Fire Bomb", "Bronze")
+            self.assertFalse(fb.structured)
+            self.assertEqual(fb.on_use[0].kind, "destroy")
+        finally:
+            cs.USE_STRUCTURED = prev
 
 
 if __name__ == "__main__":
