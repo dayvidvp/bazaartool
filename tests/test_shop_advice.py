@@ -6,6 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -205,6 +206,43 @@ class TestRerollAdvice(unittest.TestCase):
         self.assertFalse(res["should_reroll"])
         self.assertEqual(res["verdict"], "cannot_afford")
         self.assertIn("1", res["reason"])
+
+    def test_cannot_afford_skips_simulation(self):
+        with patch.object(sa, "_compare_values", side_effect=AssertionError("geen simulatie verwacht")):
+            res = sa.reroll_advice(
+                self.weak_offers,
+                self.gd,
+                owned_items=self.board,
+                hero="Vanessa",
+                day=1,
+                gold=0,
+                reroll_cost=1,
+            )
+        self.assertFalse(res["should_reroll"])
+        self.assertEqual(res["verdict"], "cannot_afford")
+        self.assertEqual(res["pool_size"], 0)
+        self.assertEqual(res["pool"], [])
+
+    def test_negative_offers_are_clamped(self):
+        def fake_compare(base_spec, candidate_specs, gamedata, day, **kwargs):
+            return [-0.10 for _ in candidate_specs], [None for _ in candidate_specs], {}
+
+        with patch.object(sa, "_compare_values", side_effect=fake_compare):
+            res = sa.reroll_advice(
+                self.weak_offers,
+                self.gd,
+                owned_items=self.board,
+                hero="Vanessa",
+                day=1,
+                gold=10,
+                reroll_cost=1,
+            )
+        self.assertEqual(res["best_now"], 0.0)
+        self.assertEqual(res["expected_best"], 0.0)
+        self.assertTrue(all(p["effective_value"] >= 0.0 for p in res["pool"]))
+        self.assertLessEqual(res["gain"], 0.0)
+        self.assertFalse(res["should_reroll"])
+        self.assertEqual(res["verdict"], "keep")
 
     def test_no_offers_or_no_rerolls_left(self):
         empty = sa.reroll_advice(
@@ -465,6 +503,24 @@ class TestEnchantAdvice(unittest.TestCase):
         ]
         res = sa.rank_enchant("Fiery", board, self.gd, hero="Vanessa", day=1)
         self.assertEqual([r["instance_id"] for r in res], ["s2"])
+
+    def test_stash_gain_is_enchantment_only(self):
+        ench = {"Fiery": SimpleNamespace(tooltips=["+40 Damage"], attributes={"DamageAmount": 40})}
+        hammer = make_card("hammer", "Hammer", 80, tags=("Weapon",), enchantments=ench)
+        hammer_e = make_card("hammer", "Hammer", 80, tags=("Weapon",), enchantments=ench)
+        gd = FakeGD(
+            list(self.gd.playable_items) + [hammer],
+            list(self.gd.monsters_by_encounter_id.values()),
+            {("sword", "Fiery"): self.sword_e, ("hammer", "Fiery"): hammer_e},
+        )
+        board = [owned("s1", self.sword, socket=0)]
+        stash = [owned("h1", hammer, section="Storage", socket=1)]
+        res = sa.rank_enchant("Fiery", board + stash, gd, hero="Vanessa", day=1)
+        by_title = {r["title"]: r for r in res}
+        self.assertEqual(by_title["Hammer"]["gain"], 0.0)
+        self.assertGreater(by_title["Sword"]["gain"], by_title["Hammer"]["gain"])
+        self.assertEqual(res[0]["title"], "Sword")
+        self.assertTrue(res[0]["is_best"])
 
 
 class TestLocalization(unittest.TestCase):

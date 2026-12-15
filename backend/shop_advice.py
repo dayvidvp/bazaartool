@@ -984,7 +984,7 @@ def _analyze_on_sell(
         detail_parts.append(_t("sell.bonus_health", lang=lang, value=f"{bonus_health:g}"))
     if bonus_win is not None and bonus_win > _GAIN_EPS:
         detail_parts.append(
-            _t("sell.bonus_win", lang=lang, value=f"{bonus_win * 100:g}")
+            _t("sell.bonus_win", lang=lang, value=f"{bonus_win * 100:.1f}")
         )
     detail = description or "; ".join(detail_parts)
     return {
@@ -1255,6 +1255,31 @@ def reroll_advice(
             "assumptions": [],
         }
 
+    if gold is not None and reroll_cost is not None and gold < reroll_cost:
+        return {
+            "possible": True,
+            "should_reroll": False,
+            "verdict": "cannot_afford",
+            "verdict_level": "cannot_afford",
+            "reason": _t("reroll.cannot_afford", lang=lang, cost=reroll_cost, gold=gold),
+            "cost": reroll_cost,
+            "gold": gold,
+            "gold_left": gold - reroll_cost,
+            "best_now": 0.0,
+            "best_offer": None,
+            "expected_best": 0.0,
+            "gain": 0.0,
+            "gain_gold": 0.0,
+            "gold_per_win_chance": None,
+            "chance_better": 0.0,
+            "chance_better_pct": 0.0,
+            "pool_size": 0,
+            "pool": [],
+            "assumptions": [],
+            "assumption": {},
+            "unsupported_effects": {},
+        }
+
     if pool is not None:
         pool_cards: list[Any] = []
         for raw in pool:
@@ -1365,7 +1390,7 @@ def reroll_advice(
     for entry, value in zip(offer_entries, offer_values):
         price = entry["price"]
         affordable = gold is None or price is None or price <= gold
-        effective = value if (value is not None and affordable) else 0.0
+        effective = max(0.0, value) if (value is not None and affordable) else 0.0
         if value is not None and affordable and (best_offer is None or effective > best_now):
             best_now = effective
             best_offer = {
@@ -1392,6 +1417,7 @@ def reroll_advice(
         effective = value if value is not None else 0.0
         if gold_left is not None and price is not None and price > gold_left:
             effective = 0.0
+        effective = max(0.0, effective)
         pool_numeric.append(float(effective))
         pool_priced.append(
             {
@@ -2110,7 +2136,9 @@ def rank_enchant(
                 card_overrides={idx: enchanted},
             )
         )
-        meta.append({"item": item, "card": card, "on_board": True})
+        meta.append(
+            {"item": item, "card": card, "on_board": True, "index": len(candidate_specs) - 1}
+        )
     for item in stash_positions:
         if item.get("enchantment"):
             continue
@@ -2120,16 +2148,26 @@ def rank_enchant(
         enchanted = _card(item, gamedata, enchant_override=enchant_clean)
         if enchanted is None:
             continue
-        with_item = _with_candidate_socket(
+        tier = _item_tier(item, card)
+        instance_id = str(item.get("instance_id") or f"stash_{card.id}")
+        plain_items = _with_candidate_socket(
+            board,
+            card,
+            tier=tier,
+            enchantment="",
+            instance_id=instance_id,
+        )
+        enchanted_items = _with_candidate_socket(
             board,
             enchanted,
-            tier=_item_tier(item, card),
+            tier=tier,
             enchantment=enchant_clean,
-            instance_id=str(item.get("instance_id") or f"stash_{card.id}"),
+            instance_id=instance_id,
         )
+        plain_index = len(candidate_specs)
         candidate_specs.append(
             _build_spec(
-                with_item,
+                plain_items,
                 gamedata,
                 skills=skills,
                 slot_effects=slot_effects,
@@ -2137,7 +2175,25 @@ def rank_enchant(
                 health_max=health_max,
             )
         )
-        meta.append({"item": item, "card": card, "on_board": False})
+        enchanted_index = len(candidate_specs)
+        candidate_specs.append(
+            _build_spec(
+                enchanted_items,
+                gamedata,
+                skills=skills,
+                slot_effects=slot_effects,
+                hero=hero,
+                health_max=health_max,
+            )
+        )
+        meta.append(
+            {
+                "item": item,
+                "card": card,
+                "on_board": False,
+                "index": (plain_index, enchanted_index),
+            }
+        )
 
     if not candidate_specs:
         return []
@@ -2153,7 +2209,18 @@ def rank_enchant(
         max_opponents=max_opponents,
     )
     out: list[dict[str, Any]] = []
-    for m, gain in zip(meta, values):
+    for m in meta:
+        index = m["index"]
+        if isinstance(index, tuple):
+            plain_index, enchanted_index = index
+            plain_delta = values[plain_index] if plain_index < len(values) else None
+            enchanted_delta = values[enchanted_index] if enchanted_index < len(values) else None
+            if plain_delta is not None and enchanted_delta is not None:
+                gain = enchanted_delta - plain_delta
+            else:
+                gain = None
+        else:
+            gain = values[index] if index < len(values) else None
         item = m["item"]
         card = m["card"]
         title = str(getattr(card, "title", "") or item.get("title") or "")
