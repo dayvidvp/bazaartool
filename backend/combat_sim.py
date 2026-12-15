@@ -16,7 +16,10 @@ Model
 * Effects are derived from the resolved tooltips of ``gamedata.CardItem`` /
   ``SkillCard`` plus the tier attributes (``DamageAmount``, ``HasteTargets`` ...).
   Supported: on-use actions, "When you <event>, <action>" triggers,
-  "At the start of each fight, <action>", "Heated:/Chilled:" conditional lines.
+  "When this is destroyed, <action>" + "Destroy this" (self-destroying items),
+  "At the start of each fight, <action>", "Heated:/Chilled:" conditional lines,
+  "Shield X for each Chilled item you have", "Deal Damage equal to this item's
+  Shield" and "This has +X% Crit Chance for its first N use(s) each fight".
   Everything else is reported in ``SimResult.unsupported_effects``.
 
 Constants are deliberately module-level so the calibration against
@@ -53,19 +56,20 @@ _TIER_ORDER = ("Bronze", "Silver", "Gold", "Diamond", "Legendary")
 # ---------------------------------------------------------------------------
 
 KINDS_PLAYER = ("damage", "shield", "burn", "poison", "heal", "regen")
-KINDS_CARD = ("haste", "slow", "freeze", "charge", "reload")
+KINDS_CARD = ("haste", "slow", "freeze", "charge", "reload", "chill")
 
 
 @dataclass
 class Effect:
     """One action. ``target`` for card actions: self|adjacent|all|random|left|right."""
 
-    kind: str  # damage|shield|burn|poison|heal|regen|haste|slow|freeze|charge|reload
+    kind: str  # damage|shield|burn|poison|heal|regen|haste|slow|freeze|charge|reload|chill|destroy
     amount: float  # HP-ish amount, or milliseconds for haste/slow/freeze/charge
     target: str = "self"
     count: int = 1
     exclude_self: bool = False
     tag: str = ""  # optional tag filter for card targets
+    per_item_attr: str = ""  # "chilled": amount per own item carrying that combat attribute
 
 
 @dataclass
@@ -93,6 +97,9 @@ class ItemSpec:
     lifesteal: bool = False
     template_id: str = ""
     tier: str = ""
+    slot_effect: str = ""  # "Heated"/"Chilled" when the item sits in such a board slot
+    first_uses_crit_chance: float = 0.0  # added crit chance (0..1) ...
+    first_uses_crit_count: int = 0  # ... for this many uses each fight
 
 
 @dataclass
@@ -126,6 +133,7 @@ class MonsterSpec:
     day: int = 0
     items: list[MonsterItemSpec] = field(default_factory=list)
     skills: list[str] = field(default_factory=list)  # skill template ids
+    slot_effects: dict[int, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -183,14 +191,23 @@ _TARGETS_ATTR = {
     "reload": "ReloadTargets",
 }
 _ACTION_RE = re.compile(
-    r"^(deal|shield|burn|poison|heal|regen|haste|slow|freeze|charge|reload)\b(.*)$",
+    r"^(deal|shield|burn|poison|heal|regen|haste|slow|freeze|charge|reload|chill|destroy)\b(.*)$",
     re.IGNORECASE,
 )
 _NUM_RE = re.compile(r"(\d+(?:\.\d+)?)")
 _SECONDS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*s(?:econds?|econd\(s\))?\b", re.IGNORECASE)
 _TRIGGER_RE = re.compile(r"^when (?:you|your items?) (.+?),\s*(.+)$", re.IGNORECASE)
+_DESTROY_TRIGGER_RE = re.compile(r"^when this is destroyed,\s*(.+)$", re.IGNORECASE)
 _START_RE = re.compile(r"^at the start of (?:each|the|every) (?:fight|combat),?\s*(.+)$", re.IGNORECASE)
 _SLOT_COND_RE = re.compile(r"^(heated|chilled):\s*(.+)$", re.IGNORECASE)
+_SHIELD_PER_CHILLED_RE = re.compile(
+    r"^shield\s+(\d+(?:\.\d+)?)\s+for each chilled item you have$", re.IGNORECASE
+)
+_SHIELD_REF_RE = re.compile(r"^damage equal to this item's shield$", re.IGNORECASE)
+_FIRST_USES_CRIT_RE = re.compile(
+    r"^this has \+(\d+(?:\.\d+)?)% crit chance for its first (\d+) use(?:\(s\)|s)? each fight$",
+    re.IGNORECASE,
+)
 _EVENT_WORDS = {
     "shield": "shield",
     "burn": "burn",
@@ -219,6 +236,26 @@ def parse_action(text: str, attrs: dict[str, Any] | None = None, tags: Iterable[
     verb = m.group(1).lower()
     rest = m.group(2).strip()
     rest_l = rest.lower()
+    if verb == "destroy":
+        return Effect(kind="destroy", amount=0.0, target="self") if rest_l in ("this", "it") else None
+    if verb == "chill":
+        if rest_l != "another item":
+            return None
+        return Effect(kind="chill", amount=0.0, target="random", exclude_self=True)
+    if verb == "deal" and _SHIELD_REF_RE.match(rest_l):
+        shield_v = _num(attrs.get("ShieldApplyAmount"))
+        if not shield_v:
+            return None
+        return Effect(kind="damage", amount=float(shield_v))
+    if verb == "shield":
+        mp = _SHIELD_PER_CHILLED_RE.match(s)
+        if mp:
+            per = _num(attrs.get("Custom_0"))
+            return Effect(
+                kind="shield",
+                amount=float(per) if per else float(mp.group(1)),
+                per_item_attr="chilled",
+            )
     if "equal to" in rest_l or "for each" in rest_l or "{" in rest:
         return None
     if verb == "deal":
@@ -273,6 +310,10 @@ def parse_trigger(text: str, attrs: dict[str, Any] | None = None, tags: Iterable
     if m:
         eff = parse_action(m.group(1), attrs, tags)
         return Trigger(event="fight_start", effect=eff) if eff else None
+    m = _DESTROY_TRIGGER_RE.match(s)
+    if m:
+        eff = parse_action(m.group(1), attrs, tags)
+        return Trigger(event="destroyed", effect=eff, scope="self") if eff else None
     m = _TRIGGER_RE.match(s)
     if not m:
         return None
@@ -372,8 +413,19 @@ def item_spec_from_card(
     tags = list(dict.fromkeys(list(known_tags) + list(card.tags)))
     on_use: list[Effect] = []
     triggers: list[Trigger] = []
+    first_crit_chance = 0.0
+    first_crit_uses = 0
     for line in card.tooltips:
         clean = re.sub(r"^\[[A-Za-z]+\]\s*", "", line)  # enchantment prefix from get_effective_item
+        m_crit = _FIRST_USES_CRIT_RE.match(clean.strip().rstrip("."))
+        if m_crit:
+            # Data stores the per-tier use count in Custom_1 (the aura's tooltip source);
+            # the resolved tooltip only carries the starting-tier number.
+            uses_attr = _num(attrs.get("Custom_1"))
+            uses = int(uses_attr) if uses_attr else int(m_crit.group(2))
+            first_crit_chance = max(first_crit_chance, float(m_crit.group(1)) / 100.0)
+            first_crit_uses = max(first_crit_uses, uses)
+            continue
         if not _classify_line(clean, attrs, tags, slot_effect, on_use if cooldown > 0 else None, triggers):
             if unsupported is not None:
                 key = f"{card.title}: {clean}"
@@ -393,6 +445,9 @@ def item_spec_from_card(
         lifesteal=bool(_num(attrs.get("Lifesteal"))),
         template_id=card.id,
         tier=tier,
+        slot_effect=slot_effect,
+        first_uses_crit_chance=first_crit_chance,
+        first_uses_crit_count=first_crit_uses,
     )
 
 
@@ -514,7 +569,22 @@ def from_monster(monster: Any, gamedata: "GameData") -> CombatantSpec:
     for s in _field(monster, "skills", default=[]) or []:
         skills.append(s if isinstance(s, str) else str(_field(s, "template_id", "id", default="")))
     hp = int(_field(monster, "health", "hp", "max_health", "health_max", default=0) or 0)
-    return _build_combatant(str(_field(monster, "title", "name", default="Monster")), hp, gamedata, items, skills)
+    slot_effects: dict[int, str] = {}
+    raw_effects = _field(monster, "slot_effects", default={}) or {}
+    if isinstance(raw_effects, dict):
+        for k, v in raw_effects.items():
+            try:
+                slot_effects[int(k)] = str(v)
+            except (TypeError, ValueError):
+                continue
+    return _build_combatant(
+        str(_field(monster, "title", "name", default="Monster")),
+        hp,
+        gamedata,
+        items,
+        skills,
+        slot_effects,
+    )
 
 
 def from_combat_record(fight: dict[str, Any], gamedata: "GameData", side: str) -> CombatantSpec:
@@ -537,7 +607,10 @@ def from_combat_record(fight: dict[str, Any], gamedata: "GameData", side: str) -
 
 
 class _Item:
-    __slots__ = ("spec", "side", "idx", "remaining", "haste", "slow", "freeze", "ammo", "uses")
+    __slots__ = (
+        "spec", "side", "idx", "remaining", "haste", "slow", "freeze", "ammo", "uses",
+        "destroyed", "chilled",
+    )
 
     def __init__(self, spec: ItemSpec, side: int, idx: int) -> None:
         self.spec = spec
@@ -549,6 +622,8 @@ class _Item:
         self.freeze = 0.0
         self.ammo = spec.ammo_max
         self.uses = 0
+        self.destroyed = False
+        self.chilled = (spec.slot_effect or "").lower() == "chilled"
 
     def rate(self) -> float:
         if self.freeze > 0:
@@ -561,7 +636,11 @@ class _Item:
         return 1.0
 
     def active(self) -> bool:
-        return self.spec.cooldown_ms > 0 and (self.spec.ammo_max == 0 or self.ammo > 0)
+        return (
+            not self.destroyed
+            and self.spec.cooldown_ms > 0
+            and (self.spec.ammo_max == 0 or self.ammo > 0)
+        )
 
 
 class _Side:
@@ -610,7 +689,7 @@ class _Fight:
         side_idx = 0 if own is self.sides[0] else 1
         # Slow/Freeze hit the enemy board; Haste/Charge/Reload the own board.
         target_side = self.sides[1 - side_idx] if eff.kind in ("slow", "freeze") else own
-        cands = [i for i in target_side.items if i.spec.cooldown_ms > 0]
+        cands = [i for i in target_side.items if i.spec.cooldown_ms > 0 and not i.destroyed]
         if eff.tag:
             cands = [i for i in cands if eff.tag in i.spec.tags]
         if src is not None and target_side is own:
@@ -633,13 +712,21 @@ class _Fight:
     def apply(self, src: _Item | None, side_idx: int, eff: Effect, crit: bool, depth: int) -> None:
         own = self.sides[side_idx]
         foe = self.sides[1 - side_idx]
-        amount = eff.amount * (2.0 if crit and eff.kind in KINDS_PLAYER else 1.0)
         k = eff.kind
+        if k == "destroy":
+            if src is not None and not src.destroyed:
+                src.destroyed = True
+                self._fire_event(side_idx, "destroyed", src, depth)
+            return
+        amount = eff.amount * (2.0 if crit and eff.kind in KINDS_PLAYER else 1.0)
         if k == "damage":
             self._damage(foe, amount)
             if src is not None and src.spec.lifesteal:
                 self._heal(own, amount)
         elif k == "shield":
+            if eff.per_item_attr == "chilled":
+                chilled = sum(1 for i in own.items if i.chilled and not i.destroyed)
+                amount *= chilled
             own.shield += amount
         elif k == "burn":
             foe.burn += amount
@@ -649,6 +736,13 @@ class _Fight:
             self._heal(own, amount)
         elif k == "regen":
             own.regen += amount
+        elif k == "chill":
+            cands = [i for i in own.items if i is not src and not i.chilled and not i.destroyed]
+            if cands:
+                if eff.target != "all" and len(cands) > eff.count:
+                    cands = self.rng.sample(cands, eff.count)
+                for it in cands:
+                    it.chilled = True
         else:
             secs = amount / 1000.0
             for it in self._card_targets(src, own, eff):
@@ -685,25 +779,38 @@ class _Fight:
                         continue
                     if trg.scope == "right" and not src.spec.position > owner.spec.position:
                         continue
+            elif event == "destroyed":
+                if owner is not src:
+                    continue
             elif event not in ev.split("|"):
+                continue
+            if owner is not None and owner.destroyed and event != "destroyed":
                 continue
             self.apply(owner, side_idx, trg.effect, False, depth + 1)
 
     def use_item(self, it: _Item) -> None:
         sp = it.spec
         for _ in range(sp.multicast):
+            if it.destroyed:
+                break
             if sp.ammo_max and it.ammo <= 0:
                 break
             if sp.ammo_max:
                 it.ammo -= 1
             it.uses += 1
-            crit = sp.crit_chance > 0 and self.rng.random() < sp.crit_chance
+            chance = sp.crit_chance
+            if sp.first_uses_crit_count and it.uses <= sp.first_uses_crit_count:
+                chance = min(1.0, chance + sp.first_uses_crit_chance)
+            crit = chance > 0 and self.rng.random() < chance
             for eff in sp.on_use:
+                if it.destroyed:
+                    break
                 self.apply(it, it.side, eff, crit, 0)
             if crit:
                 self._fire_event(it.side, "crit", it, 0)
             self._fire_event(it.side, "use", it, 0)
-        it.remaining = sp.cooldown_ms / 1000.0
+        if not it.destroyed:
+            it.remaining = sp.cooldown_ms / 1000.0
 
     def pulse(self, n: int) -> None:
         for s in self.sides:
@@ -792,7 +899,10 @@ def _is_deterministic(*specs: CombatantSpec) -> bool:
     for spec in specs:
         trig = list(spec.triggers)
         for it in spec.items:
-            if it.crit_chance > 0:
+            base = it.crit_chance
+            if 0 < base < 1:
+                return False
+            if it.first_uses_crit_count and 0 < min(1.0, base + it.first_uses_crit_chance) < 1:
                 return False
             trig.extend(it.triggers)
             for eff in it.on_use:

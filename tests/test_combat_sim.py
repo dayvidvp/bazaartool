@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import sys
 import unittest
 from pathlib import Path
@@ -30,6 +31,24 @@ def card(cid: str, title: str, tooltips: list[str], attrs: dict, tags=(), slots=
         hidden_tags=[],
         cooldown_ms=int(attrs.get("CooldownMax") or 0),
         tier_attributes={"Bronze": dict(attrs), "Silver": {**attrs, "DamageAmount": attrs.get("DamageAmount", 0) * 2}},
+        tooltips=tooltips,
+    )
+
+
+def tiered_card(cid: str, title: str, tooltips: list[str], tiers: dict[str, dict], *, starting="Bronze", tags=(), slots=1) -> CardItem:
+    """Card with explicit per-tier attributes (tier values are not doubled)."""
+    return CardItem(
+        id=cid,
+        title=title,
+        internal_name=title,
+        size="Small",
+        slots=slots,
+        starting_tier=starting,
+        heroes=["Common"],
+        tags=list(tags),
+        hidden_tags=[],
+        cooldown_ms=int(tiers[starting].get("CooldownMax") or 0),
+        tier_attributes=tiers,
         tooltips=tooltips,
     )
 
@@ -186,6 +205,211 @@ class TestSimulation(unittest.TestCase):
         self.assertEqual(cs.simulate(bare, m, seed=1, time_budget_ms=None).win_rate, 0.0)
 
 
+class TestHome199Mechanics(unittest.TestCase):
+    """HOME-199: self-destroying bombs, Spiked Buckler, Shoe Blade and Cooler."""
+
+    def test_destroy_trigger_and_action_parse(self):
+        eff = cs.parse_action("Destroy this")
+        self.assertEqual((eff.kind, eff.target), ("destroy", "self"))
+        self.assertIsNone(cs.parse_action("Destroy an enemy item"))
+        trig = cs.parse_trigger("When this is destroyed, Burn 6", {"BurnApplyAmount": 6})
+        self.assertEqual(
+            (trig.event, trig.scope, trig.effect.kind, trig.effect.amount),
+            ("destroyed", "self", "burn", 6.0),
+        )
+
+    def test_fire_bomb_and_firecrackers_destroy_themselves_and_fire_once(self):
+        bomb = tiered_card(
+            "fire-bomb",
+            "Fire Bomb",
+            ["When this is destroyed, Burn 6", "Destroy this"],
+            {
+                "Bronze": {"CooldownMax": 4000, "BurnApplyAmount": 6, "DisableTargets": 1},
+                "Silver": {"CooldownMax": 4000, "BurnApplyAmount": 9, "DisableTargets": 1},
+            },
+        )
+        uns: dict[str, int] = {}
+        spec = cs.item_spec_from_card(bomb, "Bronze", 0, "", uns)
+        self.assertEqual(uns, {})
+        self.assertEqual([e.kind for e in spec.on_use], ["destroy"])
+        fight = cs._Fight(cs.CombatantSpec("P", 100, items=[spec]), cs.CombatantSpec("M", 100), random.Random(0))
+        item = fight.sides[0].items[0]
+        fight.use_item(item)
+        self.assertTrue(item.destroyed)
+        self.assertFalse(item.active())
+        self.assertEqual(fight.sides[1].burn, 6.0)
+        fight.use_item(item)  # destroyed items cannot be used again
+        self.assertEqual(fight.sides[1].burn, 6.0)
+        silver = cs.item_spec_from_card(bomb, "Silver", 0, "", {})
+        self.assertEqual(silver.triggers[0].effect.amount, 9.0)
+
+        cracker = tiered_card(
+            "firecrackers",
+            "Firecrackers",
+            ["When this is destroyed, deal 25 Damage", "Destroy this"],
+            {
+                "Bronze": {"CooldownMax": 4000, "DamageAmount": 25, "DisableTargets": 1},
+                "Silver": {"CooldownMax": 4000, "DamageAmount": 50, "DisableTargets": 1},
+            },
+        )
+        uns2: dict[str, int] = {}
+        cspec = cs.item_spec_from_card(cracker, "Silver", 0, "", uns2)
+        self.assertEqual(uns2, {})
+        fight = cs._Fight(cs.CombatantSpec("P", 100, items=[cspec]), cs.CombatantSpec("M", 100), random.Random(0))
+        item = fight.sides[0].items[0]
+        fight.use_item(item)
+        self.assertEqual(fight.sides[1].hp, 50.0)  # 50 damage, once
+        self.assertTrue(item.destroyed)
+        self.assertFalse(item.active())
+
+    def test_flashbang_and_ice_bomb_on_destroyed_effects(self):
+        flash = tiered_card(
+            "flashbang",
+            "Flashbang",
+            ["When this is destroyed, Slow all enemy items 1s second(s)", "Destroy this"],
+            {
+                "Silver": {"CooldownMax": 6000, "SlowAmount": 1000, "DisableTargets": 1},
+                "Gold": {"CooldownMax": 6000, "SlowAmount": 2000, "DisableTargets": 1},
+            },
+            starting="Silver",
+        )
+        uns: dict[str, int] = {}
+        spec = cs.item_spec_from_card(flash, "Silver", 0, "", uns)
+        self.assertEqual(uns, {})
+        self.assertEqual(
+            (spec.triggers[0].effect.kind, spec.triggers[0].effect.target, spec.triggers[0].effect.amount),
+            ("slow", "all", 1000.0),
+        )
+        enemy = [cs.ItemSpec(f"E{i}", 1000, position=i, on_use=[cs.Effect("damage", 1)]) for i in range(2)]
+        fight = cs._Fight(cs.CombatantSpec("P", 100, items=[spec]), cs.CombatantSpec("M", 100, items=enemy), random.Random(0))
+        item = fight.sides[0].items[0]
+        fight.use_item(item)
+        self.assertTrue(item.destroyed)
+        self.assertEqual([e.slow for e in fight.sides[1].items], [1.0, 1.0])
+
+        ice = tiered_card(
+            "ice-bomb",
+            "Ice Bomb",
+            ["When this is destroyed, Freeze 1s item(s) 1s second(s)", "Destroy this"],
+            {
+                "Gold": {"CooldownMax": 4000, "FreezeAmount": 1000, "FreezeTargets": 1, "DisableTargets": 1},
+                "Diamond": {"CooldownMax": 4000, "FreezeAmount": 1000, "FreezeTargets": 2, "DisableTargets": 1},
+            },
+            starting="Gold",
+        )
+        uns3: dict[str, int] = {}
+        gold = cs.item_spec_from_card(ice, "Gold", 0, "", uns3)
+        self.assertEqual(uns3, {})
+        self.assertEqual((gold.triggers[0].effect.kind, gold.triggers[0].effect.count), ("freeze", 1))
+        diamond = cs.item_spec_from_card(ice, "Diamond", 0, "", {})
+        self.assertEqual(diamond.triggers[0].effect.count, 2)
+        enemy = [cs.ItemSpec(f"E{i}", 1000, position=i, on_use=[cs.Effect("damage", 1)]) for i in range(3)]
+        fight = cs._Fight(cs.CombatantSpec("P", 100, items=[diamond]), cs.CombatantSpec("M", 100, items=enemy), random.Random(0))
+        item = fight.sides[0].items[0]
+        fight.use_item(item)
+        self.assertTrue(item.destroyed)
+        self.assertEqual(sum(1 for e in fight.sides[1].items if e.freeze == 1.0), 2)
+
+    def test_spiked_buckler_damage_equals_its_shield(self):
+        buckler = tiered_card(
+            "spiked-buckler",
+            "Spiked Buckler",
+            [
+                "Deal Damage equal to this item's Shield",
+                "Shield 25",
+                "When you sell this, your items gain +5 Damage and +5 Shield for the rest of the day",
+            ],
+            {
+                "Bronze": {"CooldownMax": 5000, "DamageAmount": 0, "ShieldApplyAmount": 25, "Custom_0": 5},
+                "Silver": {"CooldownMax": 5000, "DamageAmount": 0, "ShieldApplyAmount": 50, "Custom_0": 10},
+            },
+            tags=["Weapon"],
+            slots=2,
+        )
+        uns: dict[str, int] = {}
+        bronze = cs.item_spec_from_card(buckler, "Bronze", 0, "", uns)
+        self.assertEqual([(e.kind, e.amount) for e in bronze.on_use], [("damage", 25.0), ("shield", 25.0)])
+        self.assertNotIn("Spiked Buckler: Deal Damage equal to this item's Shield", uns)
+        self.assertNotIn("Spiked Buckler: Shield 25", uns)
+        self.assertIn(
+            "Spiked Buckler: When you sell this, your items gain +5 Damage and +5 Shield for the rest of the day",
+            uns,
+        )
+        silver = cs.item_spec_from_card(buckler, "Silver", 0, "", {})
+        self.assertEqual([e.amount for e in silver.on_use], [50.0, 50.0])
+        fight = cs._Fight(cs.CombatantSpec("P", 100, items=[bronze]), cs.CombatantSpec("M", 100), random.Random(0))
+        fight.use_item(fight.sides[0].items[0])
+        self.assertEqual(fight.sides[1].hp, 75.0)
+        self.assertEqual(fight.sides[0].shield, 25.0)
+
+    def test_shoe_blade_guaranteed_crit_for_first_uses(self):
+        blade = tiered_card(
+            "shoe-blade",
+            "Shoe Blade",
+            ["Deal 25 Damage", "This has +100% Crit Chance for its first 1 use(s) each fight"],
+            {
+                "Bronze": {"CooldownMax": 5000, "DamageAmount": 25, "Custom_0": 0, "Custom_1": 1},
+                "Silver": {"CooldownMax": 5000, "DamageAmount": 25, "Custom_0": 0, "Custom_1": 2},
+                "Gold": {"CooldownMax": 5000, "DamageAmount": 25, "Custom_0": 0, "Custom_1": 3},
+            },
+            tags=["Weapon", "Apparel"],
+        )
+        uns: dict[str, int] = {}
+        bronze = cs.item_spec_from_card(blade, "Bronze", 0, "", uns)
+        silver = cs.item_spec_from_card(blade, "Silver", 0, "", {})
+        gold = cs.item_spec_from_card(blade, "Gold", 0, "", {})
+        self.assertEqual(uns, {})
+        self.assertEqual((bronze.cooldown_ms, bronze.on_use[0].amount), (5000, 25.0))
+        self.assertEqual((bronze.first_uses_crit_chance, bronze.first_uses_crit_count), (1.0, 1))
+        self.assertEqual((silver.first_uses_crit_count, gold.first_uses_crit_count), (2, 3))
+        self.assertTrue(cs._is_deterministic(cs.CombatantSpec("P", 100, items=[silver])))
+        fight = cs._Fight(cs.CombatantSpec("P", 100, items=[silver]), cs.CombatantSpec("M", 500), random.Random(0))
+        item = fight.sides[0].items[0]
+        fight.use_item(item)
+        self.assertEqual(fight.sides[1].hp, 450.0)  # crit: 50
+        fight.use_item(item)
+        self.assertEqual(fight.sides[1].hp, 400.0)  # crit: 50
+        fight.use_item(item)
+        self.assertEqual(fight.sides[1].hp, 375.0)  # no crit left: 25
+
+    def test_cooler_shield_per_chilled_item_and_chills_another(self):
+        cooler_card = tiered_card(
+            "cooler",
+            "Cooler",
+            ["Shield 30 for each Chilled item you have", "Chilled: Chill another item"],
+            {
+                "Silver": {"CooldownMax": 4000, "Multicast": 1, "ShieldApplyAmount": 0, "Custom_0": 30},
+                "Gold": {"CooldownMax": 4000, "Multicast": 1, "ShieldApplyAmount": 0, "Custom_0": 60},
+            },
+            starting="Silver",
+            tags=["Tool"],
+            slots=2,
+        )
+        uns: dict[str, int] = {}
+        silver = cs.item_spec_from_card(cooler_card, "Silver", 1, "Chilled", uns)
+        self.assertEqual(uns, {})
+        self.assertEqual([(e.kind, e.per_item_attr) for e in silver.on_use], [("shield", "chilled"), ("chill", "")])
+        self.assertEqual(silver.on_use[0].amount, 30.0)
+        gold = cs.item_spec_from_card(cooler_card, "Gold", 1, "Chilled", {})
+        self.assertEqual(gold.on_use[0].amount, 60.0)
+        plain = cs.item_spec_from_card(cooler_card, "Silver", 1, "", {})
+        self.assertEqual([e.kind for e in plain.on_use], ["shield"])
+
+        chilled_weapon = cs.ItemSpec("A", 2000, position=0, slot_effect="Chilled", on_use=[cs.Effect("damage", 1)])
+        plain_weapon = cs.ItemSpec("B", 2000, position=2, on_use=[cs.Effect("damage", 1)])
+        fight = cs._Fight(
+            cs.CombatantSpec("P", 100, items=[chilled_weapon, silver, plain_weapon]),
+            cs.CombatantSpec("M", 500),
+            random.Random(0),
+        )
+        cooler = fight.sides[0].items[1]
+        fight.use_item(cooler)
+        self.assertEqual(fight.sides[0].shield, 60.0)  # 30 x (chilled A + chilled Cooler)
+        self.assertTrue(fight.sides[0].items[2].chilled)  # "Chill another item"
+        fight.use_item(cooler)
+        self.assertEqual(fight.sides[0].shield, 150.0)  # + 30 x 3 chilled items
+
+
 class TestWithGameData(unittest.TestCase):
     """Uses the real GameData.db when present (skipped otherwise)."""
 
@@ -210,6 +434,83 @@ class TestWithGameData(unittest.TestCase):
             r = cs.simulate(p, m, runs=200, seed=1)
             self.assertLess(r.elapsed_ms, 250)
             self.assertTrue(0.0 <= r.ci_low <= r.win_rate <= r.ci_high <= 1.0)
+
+    def test_home199_items_use_gamedata_values_without_unsupported_combat_lines(self):
+        by_title = {c.title: c for c in self.gd.playable_items}
+
+        def spec(title: str, tier: str = "", slot: str = ""):
+            c = by_title[title]
+            uns: dict[str, int] = {}
+            sp = cs.item_spec_from_card(c, tier or c.starting_tier, 0, slot, uns)
+            return sp, uns
+
+        fb, uns = spec("Fire Bomb", "Bronze")
+        self.assertEqual(uns, {})
+        self.assertEqual((fb.cooldown_ms, fb.triggers[0].effect.amount), (4000, 6.0))
+        self.assertEqual(fb.on_use[0].kind, "destroy")
+        self.assertEqual(spec("Fire Bomb", "Diamond")[0].triggers[0].effect.amount, 15.0)
+
+        fc, uns = spec("Firecrackers", "Gold")
+        self.assertEqual(uns, {})
+        self.assertEqual(fc.triggers[0].effect.amount, 100.0)
+        self.assertEqual(fc.on_use[0].kind, "destroy")
+
+        fl, uns = spec("Flashbang", "Silver")
+        self.assertEqual(uns, {})
+        self.assertEqual(
+            (fl.triggers[0].effect.kind, fl.triggers[0].effect.target, fl.triggers[0].effect.amount),
+            ("slow", "all", 1000.0),
+        )
+        self.assertEqual(spec("Flashbang", "Diamond")[0].triggers[0].effect.amount, 3000.0)
+
+        ib, uns = spec("Ice Bomb", "Gold")
+        self.assertEqual(uns, {})
+        self.assertEqual((ib.triggers[0].effect.count, ib.triggers[0].effect.amount), (1, 1000.0))
+        self.assertEqual(spec("Ice Bomb", "Diamond")[0].triggers[0].effect.count, 2)
+
+        sb, uns = spec("Spiked Buckler", "Bronze")
+        self.assertEqual([(e.kind, e.amount) for e in sb.on_use], [("damage", 25.0), ("shield", 25.0)])
+        self.assertTrue(uns)
+        self.assertTrue(all("When you sell" in k for k in uns))
+        self.assertEqual([e.amount for e in spec("Spiked Buckler", "Gold")[0].on_use], [100.0, 100.0])
+
+        blade, uns = spec("Shoe Blade", "Bronze")
+        self.assertEqual(uns, {})
+        self.assertEqual((blade.cooldown_ms, blade.on_use[0].amount), (5000, 25.0))
+        self.assertEqual((blade.first_uses_crit_chance, blade.first_uses_crit_count), (1.0, 1))
+        self.assertEqual(spec("Shoe Blade", "Silver")[0].first_uses_crit_count, 2)
+        self.assertEqual(spec("Shoe Blade", "Diamond")[0].first_uses_crit_count, 4)
+
+        cooler, uns = spec("Cooler", "Silver", "Chilled")
+        self.assertEqual(uns, {})
+        self.assertEqual((cooler.on_use[0].kind, cooler.on_use[0].per_item_attr), ("shield", "chilled"))
+        self.assertEqual(cooler.on_use[0].amount, 30.0)
+        self.assertEqual(cooler.on_use[1].kind, "chill")
+        self.assertEqual(spec("Cooler", "Gold", "Chilled")[0].on_use[0].amount, 60.0)
+        self.assertEqual(spec("Cooler", "Diamond", "Chilled")[0].on_use[0].amount, 120.0)
+        self.assertEqual(spec("Cooler", "Silver", "")[1], {})
+        self.assertEqual([e.kind for e in spec("Cooler", "Silver", "")[0].on_use], ["shield"])
+
+    def test_home199_board_simulates_without_unsupported_effects(self):
+        by_title = {c.title: c for c in self.gd.playable_items}
+        board = [
+            (by_title["Firecrackers"].id, "Gold", "", 0),
+            (by_title["Shoe Blade"].id, "Silver", "", 1),
+            (by_title["Fire Bomb"].id, "Silver", "", 2),
+            (by_title["Cooler"].id, "Gold", "", 3),
+        ]
+        p = cs._build_combatant("P", 300, self.gd, board, [], {3: "Chilled"})
+        m = cs.CombatantSpec("M", 200, items=[cs.ItemSpec("Claw", 1000, on_use=[cs.Effect("damage", 5)])])
+        r = cs.simulate(p, m, seed=1, time_budget_ms=None)
+        self.assertEqual(r.unsupported_effects, {})
+        self.assertEqual(r.win_rate, 1.0)
+
+        board.append((by_title["Spiked Buckler"].id, "Silver", "", 4))
+        p2 = cs._build_combatant("P", 300, self.gd, board, [], {3: "Chilled"})
+        r2 = cs.simulate(p2, m, seed=1, time_budget_ms=None)
+        self.assertTrue(r2.unsupported_effects)
+        self.assertTrue(all("When you sell this" in k for k in r2.unsupported_effects))
+        self.assertEqual(r2.win_rate, 1.0)
 
 
 class TestAdapters(unittest.TestCase):
