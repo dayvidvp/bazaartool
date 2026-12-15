@@ -133,6 +133,29 @@ class TestOfferRankingOnSim(unittest.TestCase):
             self.assertIsInstance(rec["score"], int)
             self.assertEqual(rec["score"], expected_scores[rec["template_id"]])
 
+    def test_overlapping_wilson_intervals_use_heuristic_tiebreaker(self) -> None:
+        offers = [_offer(self.a), _offer(self.b)]
+        heuristic = recommend_offers("Vanessa", self.owned, offers, [], self.gd, use_sim=False)
+        expected_order = [r["template_id"] for r in heuristic]
+
+        def noisy(player, gamedata, day, **kwargs):
+            # Niet-verzadigd, maar de Wilson-intervallen overlappen: het verschil is ruis.
+            return sim_eval.BoardEval(
+                win_chance=0.60,
+                ci_low=0.50,
+                ci_high=0.70,
+                day=day,
+                unsupported_effects={},
+                runs=60,
+            )
+
+        with mock.patch.object(sim_eval, "evaluate_board", side_effect=noisy):
+            recs = recommend_offers("Vanessa", self.owned, offers, [], self.gd, day=3)
+
+        self.assertEqual([r["template_id"] for r in recs], expected_order)
+        self.assertTrue(all(r["sim_used"] for r in recs))
+        self.assertTrue(all(isinstance(r["score"], int) for r in recs))
+
     def test_falls_back_to_heuristic_when_coverage_is_too_low(self) -> None:
         offers = [_offer(self.a), _offer(self.b)]
         expected = recommend_offers("Vanessa", self.owned, offers, [], self.gd, use_sim=False)
@@ -285,6 +308,41 @@ class TestPurchasePlan(unittest.TestCase):
             self.assertIn("replaces", step)
             self.assertIsNotNone(step["win_chance"])
             self.assertTrue(step["reasons"])
+
+    def test_same_template_with_other_enchantment_reuses_matching_preview(self) -> None:
+        # Twee offers van hetzelfde item met verschillend enchantment: de preview van
+        # de een mag die van de ander niet overschrijven.
+        offers = [
+            _offer(self.x, price=1),
+            {**_offer(self.x, price=1), "enchantment": "Fiery"},
+        ]
+
+        def fake_eval(player, gamedata, day, **kwargs):
+            enchanted = any(
+                it.template_id == self.x.id and it.enchantment == "Fiery"
+                for it in player.items
+            )
+            return _board_eval(0.75 if enchanted else 0.35, day)
+
+        with mock.patch.object(sim_eval, "evaluate_board", side_effect=fake_eval):
+            recs = recommend_offers(
+                "Vanessa", self.owned, offers, [], self.gd, max_slots=4, day=3
+            )
+            plan = build_purchase_plan(
+                "Vanessa",
+                self.owned,
+                offers,
+                [],
+                self.gd,
+                max_slots=4,
+                day=3,
+                gold=1,
+                recommendations=recs,
+            )
+        self.assertEqual(len(plan["steps"]), 1)
+        self.assertEqual(plan["steps"][0]["template_id"], self.x.id)
+        self.assertEqual(plan["steps"][0]["enchantment"], "Fiery")
+        self.assertAlmostEqual(plan["final_win_chance"], 0.75, places=3)
 
     def test_no_gain_gives_empty_plan(self) -> None:
         offers = [_offer(self.x, price=1)]
