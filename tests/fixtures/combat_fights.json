@@ -1,0 +1,305 @@
+{
+  "version": 1,
+  "fights": [
+    {
+      "id": "home211-fixture-1",
+      "day": 3,
+      "hour": 2,
+      "combat_type": "PVE",
+      "player_hero": "Vanessa",
+      "opponent_name": "Piranha Pack",
+      "opponent_hero": "",
+      "winner": "Player",
+      "won": true,
+      "duration_s": 12.0,
+      "timestamp": "10:15:00",
+      "player_health_max": 400,
+      "opponent_health_max": 320,
+      "player_totals": {
+        "damage": 320,
+        "burn": 24,
+        "poison": 0,
+        "sandstorm": 0,
+        "heal": 0,
+        "regen": 0,
+        "shield": 0,
+        "joy": 0,
+        "uses": 7,
+        "total_damage": 344,
+        "dps": 28.7
+      },
+      "opponent_totals": {
+        "damage": 190,
+        "burn": 0,
+        "poison": 0,
+        "sandstorm": 0,
+        "heal": 0,
+        "regen": 0,
+        "shield": 40,
+        "joy": 0,
+        "uses": 5,
+        "total_damage": 190,
+        "dps": 15.8
+      },
+      "player_cards": [
+        {
+          "template_id": "dab80323-ad8e-4874-a333-0c4e50a55b2a",
+          "title": "Sword Cane",
+          "card_type": "Item",
+          "tier": "Bronze",
+          "enchantment": ""
+        },
+        {
+          "template_id": "529a7e95-b350-4fd6-96fd-fef80d4c1462",
+          "title": "Old Sword",
+          "card_type": "Item",
+          "tier": "Silver",
+          "enchantment": ""
+        },
+        {
+          "template_id": "0beccea0-bb9b-444b-b063-bf6aeadaddc8",
+          "title": "Inspired Rage",
+          "card_type": "Skill",
+          "tier": "",
+          "enchantment": ""
+        }
+      ],
+      "opponent_cards": [
+        {
+          "template_id": "840b6bc5-4786-40bc-b864-cc5c2b78641a",
+          "title": "Piranha",
+          "card_type": "Item",
+          "tier": "Bronze",
+          "enchantment": ""
+        },
+        {
+          "template_id": "899bc2a7-eec8-42e5-9c99-49b592617114",
+          "title": "Harpoon",
+          "card_type": "Item",
+          "tier": "Silver",
+          "enchantment": ""
+        }
+      ],
+      "timeline": [
+        {"t": 0, "p_hp": 400, "o_hp": 320, "p_dmg": 0, "o_dmg": 0},
+        {"t": 12.0, "p_hp": 210, "o_hp": 0, "p_dmg": 344, "o_dmg": 190}
+      ]
+    },
+    {
+      "id": "home211-fixture-2",
+      "day": 5,
+      "hour": 3,
+      "combat_type": "PVE",
+      "player_hero": "Pygmalien",
+      "opponent_name": "Sword of Swords",
+      "opponent_hero": "",
+      "winner": "Player",
+      "won": true,
+      "duration_s": 9.5,
+      "timestamp": "10:22:00",
+      "player_health_max": 350,
+      "opponent_health_max": 600,
+      "player_totals": {
+        "damage": 600,
+        "burn": 36,
+        "poison": 0,
+        "sandstorm": 0,
+        "heal": 0,
+        "regen": 0,
+        "shield": 0,
+        "joy": 0,
+        "uses": 6,
+        "total_damage": 636,
+        "dps": 66.9
+      },
+      "opponent_totals": {
+        "damage": 300,
+        "burn": 0,
+        "poison": 0,
+        "sandstorm": 0,
+        "heal": 0,
+        "regen": 0,
+        "shield": 0,
+        "joy": 0,
+        "uses": 2,
+        "total_damage": 300,
+        "dps": 31.6
+      },
+      "player_cards": [
+        {
+          "template_id": "529a7e95-b350-4fd6-96fd-fef80d4c1462",
+          "title": "Old Sword",
+          "card_type": "Item",
+          "tier": "Bronze",
+          "enchantment": ""
+        },
+        {
+          "template_id": "7206e518-ec85-4524-aa55-ce98fa2f3fad",
+          "title": "Torch",
+          "card_type": "Item",
+          "tier": "Bronze",
+          "enchantment": ""
+        }
+      ],
+      "opponent_cards": [
+        {
+          "template_id": "e5af5b7c-2e8f-4135-8e14-8d1ea71908de",
+          "title": "Sword of Swords",
+          "card_type": "Item",
+          "tier": "Legendary",
+          "enchantment": ""
+        }
+      ],
+      "timeline": [
+        {"t": 0, "p_hp": 350, "o_hp": 600, "p_dmg": 0, "o_dmg": 0},
+        {"t": 9.5, "p_hp": 50, "o_hp": 0, "p_dmg": 636, "o_dmg": 300}
+      ]
+    },
+    {
+      "id": "home211-fixture-3",
+      "day": 6,
+      "hour": 1,
+      "combat_type": "PVP",
+      "player_hero": "Vanessa",
+      "opponent_name": "PvP - Pygmalien",
+      "opponent_hero": "Pygmalien",
+      "winner": "Opponent",
+      "won": false,
+      "duration_s": 15.0,
+      "timestamp": "10:31:00",
+      "player_health_max": 420,
+      "opponent_health_max": 450,
+      "player_totals": {
+        "damage": 280,
+        "burn": 60,
+        "poison": 0,
+        "sandstorm": 45,
+        "heal": 0,
+        "regen": 0,
+        "shield": 30,
+        "joy": 0,
+        "uses": 9,
+        "total_damage": 385,
+        "dps": 25.7
+      },
+      "opponent_totals": {
+        "damage": 410,
+        "burn": 18,
+        "poison": 0,
+        "sandstorm": 45,
+        "heal": 0,
+        "regen": 10,
+        "shield": 60,
+        "joy": 0,
+        "uses": 8,
+        "total_damage": 473,
+        "dps": 31.5
+      },
+      "player_cards": [
+        {
+          "template_id": "d458042a-bbfa-4ac9-86cf-5a709ac814ae",
+          "title": "Giant Sling",
+          "card_type": "Item",
+          "tier": "Silver",
+          "enchantment": ""
+        },
+        {
+          "template_id": "cb519fbf-1f2c-4dd1-ba9b-3dc031fd7cbe",
+          "title": "Refractor",
+          "card_type": "Item",
+          "tier": "Bronze",
+          "enchantment": ""
+        },
+        {
+          "template_id": "0beccea0-bb9b-444b-b063-bf6aeadaddc8",
+          "title": "Inspired Rage",
+          "card_type": "Skill",
+          "tier": "",
+          "enchantment": ""
+        }
+      ],
+      "opponent_cards": [
+        {
+          "template_id": "dab80323-ad8e-4874-a333-0c4e50a55b2a",
+          "title": "Sword Cane",
+          "card_type": "Item",
+          "tier": "Silver",
+          "enchantment": ""
+        },
+        {
+          "template_id": "069755d6-fa1b-4c09-a7c9-31c3338184f3",
+          "title": "Pickled Peppers",
+          "card_type": "Item",
+          "tier": "Silver",
+          "enchantment": ""
+        }
+      ],
+      "timeline": [
+        {"t": 0, "p_hp": 420, "o_hp": 450, "p_dmg": 0, "o_dmg": 0},
+        {"t": 15.0, "p_hp": 0, "o_hp": 120, "p_dmg": 385, "o_dmg": 473}
+      ]
+    },
+    {
+      "id": "home211-fixture-4",
+      "day": 4,
+      "hour": 1,
+      "combat_type": "PVE",
+      "player_hero": "Vanessa",
+      "opponent_name": "Monster zonder kaarten",
+      "opponent_hero": "",
+      "winner": "Player",
+      "won": true,
+      "duration_s": 4.0,
+      "timestamp": "10:05:00",
+      "player_health_max": 300,
+      "opponent_health_max": 100,
+      "player_totals": {"damage": 100, "total_damage": 100, "uses": 2},
+      "opponent_totals": {"damage": 20, "total_damage": 20, "uses": 1},
+      "player_cards": [
+        {
+          "template_id": "dab80323-ad8e-4874-a333-0c4e50a55b2a",
+          "title": "Sword Cane",
+          "card_type": "Item",
+          "tier": "Bronze",
+          "enchantment": ""
+        }
+      ],
+      "opponent_cards": []
+    },
+    {
+      "id": "home211-fixture-5",
+      "day": 2,
+      "hour": 0,
+      "combat_type": "PVE",
+      "player_hero": "Vanessa",
+      "opponent_name": "Onbekend monster",
+      "opponent_hero": "",
+      "winner": "Opponent",
+      "won": false,
+      "duration_s": 7.0,
+      "timestamp": "09:58:00",
+      "player_health_max": 300,
+      "opponent_health_max": 200,
+      "player_totals": {"damage": 60, "total_damage": 60, "uses": 2},
+      "opponent_totals": {"damage": 300, "total_damage": 300, "uses": 3},
+      "player_cards": [
+        {
+          "template_id": "00000000-0000-0000-0000-000000000000",
+          "title": "Onbekend item",
+          "card_type": "Item",
+          "tier": "Bronze",
+          "enchantment": ""
+        }
+      ],
+      "opponent_cards": [
+        {
+          "template_id": "840b6bc5-4786-40bc-b864-cc5c2b78641a",
+          "title": "Piranha",
+          "card_type": "Item",
+          "tier": "Bronze",
+          "enchantment": ""
+        }
+      ]
+    }
+  ]
+}
