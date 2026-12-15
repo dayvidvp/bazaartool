@@ -1991,3 +1991,54 @@ details.fight-item > summary:hover {
 .win-chip.win-good { color: var(--good); background: color-mix(in srgb, var(--good) 14%, transparent); }
 .win-chip.win-mid { color: var(--warn); background: color-mix(in srgb, var(--warn) 14%, transparent); }
 .win-chip.win-bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 14%, transparent); }
+
+/* HOME-209: gesimuleerde winstkans, delta en dekking bij offers en beste bord */
+.sim-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 6px;
+}
+.sim-metrics[hidden] {
+  display: none;
+}
+.board-sim-metrics {
+  margin-top: 4px;
+}
+.sim-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  line-height: 1.45;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+}
+.sim-chip.win-good,
+.sim-chip.sim-delta-pos {
+  color: var(--good);
+  background: color-mix(in srgb, var(--good) 13%, transparent);
+}
+.sim-chip.win-mid {
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
+}
+.sim-chip.win-bad,
+.sim-chip.sim-delta-neg {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 13%, transparent);
+}
+.sim-chip.sim-delta-flat {
+  color: var(--muted);
+  background: var(--surface-alt);
+  border-color: var(--border);
+}
+.sim-chip.sim-cov-low {
+  color: var(--muted);
+  background: transparent;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--warn) 55%, var(--border));
+  font-weight: 500;
+}
