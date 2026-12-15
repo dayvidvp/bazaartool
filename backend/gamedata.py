@@ -512,6 +512,8 @@ class GameData:
         self.playable_encounters: list[SimpleCard] = []
         self._effective_cache: dict[tuple[str, str], CardItem] = {}
         self.all_titles_for_ocr: list[str] = []
+        # Shop-tierkansen per dag uit ``game_modes`` (HOME-210): niet hardcoden.
+        self.shop_tier_odds_by_day: dict[int, dict[str, float]] = {}
         self.loaded = False
         if db_path.exists():
             self._load()
@@ -552,6 +554,35 @@ class GameData:
             if has_monsters:
                 for mid, blob in cur.execute("SELECT Id, Data FROM monsters"):
                     raw_monsters_by_id[mid] = json.loads(blob.decode("utf-8"))
+
+            has_modes = cur.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='game_modes'"
+            ).fetchone()
+            if has_modes:
+                row = cur.execute("SELECT Data FROM game_modes LIMIT 1").fetchone()
+                if row:
+                    try:
+                        mode_raw = json.loads(
+                            row[0].decode("utf-8") if isinstance(row[0], (bytes, bytearray)) else row[0]
+                        )
+                        table = (
+                            mode_raw.get("ItemSkillSpawnTierPercantagesByDay")
+                            or mode_raw.get("ItemSkillSpawnTierPercentagesByDay")
+                            or {}
+                        )
+                        for day_key, odds in table.items():
+                            try:
+                                day_int = int(day_key)
+                            except (TypeError, ValueError):
+                                continue
+                            if isinstance(odds, dict):
+                                self.shop_tier_odds_by_day[day_int] = {
+                                    str(k): float(v)
+                                    for k, v in odds.items()
+                                    if isinstance(v, (int, float))
+                                }
+                    except (ValueError, TypeError):
+                        self.shop_tier_odds_by_day = {}
         finally:
             conn.close()
 
@@ -1302,6 +1333,25 @@ class GameData:
             starting_tier=str(raw_enc.get("StartingTier") or "Bronze"),
             spawning_eligibility=str(raw_enc.get("SpawningEligibility") or ""),
         )
+
+    def shop_tier_odds(self, day: int) -> dict[str, float]:
+        """Tierkansen in de shop voor ``day`` uit de speldata (leeg als de tabel ontbreekt)."""
+        if not self.shop_tier_odds_by_day:
+            return {}
+        d = max(1, int(day or 1))
+        if d in self.shop_tier_odds_by_day:
+            return dict(self.shop_tier_odds_by_day[d])
+        keys = sorted(self.shop_tier_odds_by_day)
+        lower = [k for k in keys if k <= d]
+        chosen = max(lower) if lower else keys[0]
+        return dict(self.shop_tier_odds_by_day[chosen])
+
+    def shop_tier_chance(self, day: int, tier: str) -> float | None:
+        """Kans (0..1) dat de shop op ``day`` een item van ``tier`` aanbiedt."""
+        odds = self.shop_tier_odds(day)
+        if not odds:
+            return None
+        return float(odds.get(tier, 0.0))
 
     def get_encounter(self, template_id: str) -> SimpleCard | None:
         return self.encounters_by_id.get(template_id)
