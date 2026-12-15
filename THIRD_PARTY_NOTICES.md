@@ -33,3 +33,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+---
+
+## bazaar-companion (idee)
+
+`backend/sim_structured.py` bouwt gevechtseffecten uit de gestructureerde `Abilities`/`Auras` van `GameData.db`
+(trigger / voorwaarde / actie / doel / waarde). Dit idee komt uit **Egecan33/bazaar-companion**
+(<https://github.com/Egecan33/bazaar-companion>, MIT). Er is geen code overgenomen; de implementatie is eigen werk.

@@ -13,7 +13,13 @@ Model
 * Damage hits Shield first. Heal is capped at max HP and cleanses 5% of
   Burn/Poison. Crit (``CritChance``) doubles the item's numeric effects,
   ``Multicast`` repeats a use, ``AmmoMax`` limits uses, ``Lifesteal`` heals.
-* Effects are derived from the resolved tooltips of ``gamedata.CardItem`` /
+* Effects are built from the structured ``Abilities``/``Auras`` of ``GameData.db`` (see
+  ``backend.sim_structured``: triggers, prerequisites, actions, targets, values and auras are
+  handled generically). The tooltip text parser below is only the fallback for cards whose
+  structure cannot be translated completely (``USE_STRUCTURED = False`` forces it).
+  Effects that do not matter in combat (buy, sell, upgrade, XP, gold, ...) are skipped; the rest
+  is reported in ``SimResult.unsupported_effects``.
+* Tooltip fallback: effects derived from the resolved tooltips of ``gamedata.CardItem`` /
   ``SkillCard`` plus the tier attributes (``DamageAmount``, ``HasteTargets`` ...).
   Supported: on-use actions, "When you <event>, <action>" triggers,
   "When this is destroyed, <action>" + "Destroy this" (self-destroying items),
@@ -41,7 +47,7 @@ import re
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 if TYPE_CHECKING:  # avoid a runtime import cycle once gamedata imports MonsterSpec
     from backend.gamedata import GameData
@@ -59,6 +65,9 @@ MAX_TRIGGER_DEPTH = 3
 RAGE_MAX = 100.0
 ENRAGED_DURATION_S = 5.0
 
+# Gestructureerde Abilities/Auras uit de speldata gebruiken; tooltip-tekst alleen als terugval.
+USE_STRUCTURED = True
+
 _TIER_ORDER = ("Bronze", "Silver", "Gold", "Diamond", "Legendary")
 
 # ---------------------------------------------------------------------------
@@ -67,6 +76,25 @@ _TIER_ORDER = ("Bronze", "Silver", "Gold", "Diamond", "Legendary")
 
 KINDS_PLAYER = ("damage", "shield", "burn", "poison", "heal", "regen")
 KINDS_CARD = ("haste", "slow", "freeze", "charge", "reload", "chill", "fly", "heat")
+
+
+@dataclass
+class Sel:
+    """Generieke kaartselectie uit de gestructureerde speldata (``TTargetCard…``).
+
+    ``rel``: section|self|adjacent|left|right|allleft|allright|leftmost|rightmost|source|target.
+    ``side``: own|enemy|both. ``pred(fight, owner, item) -> bool`` filtert op voorwaarden.
+    ``count`` > 0: kies zoveel willekeurige items (``random``); ``count_val`` bepaalt het aantal dynamisch.
+    """
+
+    rel: str = "section"
+    side: str = "own"
+    exclude_self: bool = False
+    pred: Callable[..., bool] | None = None
+    count: int = 0
+    random: bool = False
+    count_val: Callable[..., float] | None = None
+    include_self: bool = False  # positioneel: de eigenaar zelf telt ook mee (IncludeOrigin)
 
 
 @dataclass
@@ -87,6 +115,12 @@ class Effect:
     condition: str = ""  # enraged|not_enraged|heated|chilled (conditional on-use line)
     state: str = ""  # card targets: only items that are "heated"|"flying" (dynamic combat state)
     nearest: bool = False  # card targets left/right: only the nearest `count` item(s) ("the item to the left")
+    sel: Sel | None = None  # generieke doelselectie (gestructureerde data); heeft voorrang op target/tag/count
+    val: Callable[..., float] | None = None  # dynamische waarde val(fight, side_idx, src, seen) (is al definitief)
+    prereqs: tuple = ()  # voorwaarden prereq(fight, side_idx, src) -> bool
+    sign: float = 1.0  # buff: -1 voor Subtract
+    on: str = ""  # speler-effecten: "self"|"foe"|"both" (standaard per soort: schade/burn/poison -> foe)
+    cost: Callable[..., float] | float | None = None  # Tempo-kosten: alleen uitvoeren als er genoeg Tempo is
 
 
 @dataclass
@@ -100,6 +134,8 @@ class Trigger:
     tags_any: tuple[str, ...] = ()
     exclude_tag: str = ""
     size: str = ""  # use-events: "Small"|"Medium"|"Large" (or "Small|Medium")
+    sel: Sel | None = None  # gestructureerde data: filter op het item dat de gebeurtenis veroorzaakt
+    tsel: Sel | None = None  # gestructureerde data: filter op de doelen van de actie (bv. "when you Haste this")
     once: bool = False  # fires at most once per fight
     extra_effects: list[Effect] = field(default_factory=list)
 
@@ -114,6 +150,11 @@ class Modifier:
     target: str = "self"  # self|all|weapons|friends|food|leftmost|rightmost|adjacent|player|...
     condition: str = ""  # enraged|not_enraged
     per: str = ""  # dynamic scaling (rage_gained|crit_chance|...)
+    tags: tuple[str, ...] = ()  # attr "addtags": voegt deze types toe aan de geselecteerde items
+    tags_from: Sel | None = None  # attr "addtags": neem de types van deze items over
+    sel: Sel | None = None  # gestructureerde data: doelselectie (heeft voorrang op ``target``)
+    val: Callable[..., float] | None = None  # dynamische waarde val(fight, side_idx, owner, item, seen)
+    prereqs: tuple = ()  # voorwaarden prereq(fight, side_idx, owner) -> bool
 
 
 @dataclass
@@ -136,6 +177,12 @@ class ItemSpec:
     first_uses_crit_count: int = 0  # ... for this many uses each fight
     size: str = ""  # Small|Medium|Large (for "when you use a Small item")
     mods: list[Modifier] = field(default_factory=list)
+    attrs: dict[str, Any] = field(default_factory=dict)  # tier-attributen (Custom_N, ...) voor dynamische waarden
+    hidden_tags: list[str] = field(default_factory=list)
+    enchantment: str = ""
+    heroes: list[str] = field(default_factory=list)
+    has_random: bool = False  # gestructureerde effecten met willekeurige doelen
+    structured: bool = False  # effecten komen uit Abilities/Auras (niet uit tooltip-tekst)
 
 
 @dataclass
@@ -147,6 +194,7 @@ class CombatantSpec:
     items: list[ItemSpec] = field(default_factory=list)
     triggers: list[Trigger] = field(default_factory=list)  # from skills
     skills: list[str] = field(default_factory=list)  # titles, informational
+    hero: str = ""  # held van de speler (voor "items van jouw held")
     mods: list[Modifier] = field(default_factory=list)  # passive/conditional skill modifiers
     unsupported: dict[str, int] = field(default_factory=dict)
 
@@ -219,6 +267,14 @@ _ATTR_FOR_KIND = {
     "freeze": "FreezeAmount",
     "charge": "ChargeAmount",
     "reload": "ReloadAmount",
+}
+_KIND_ATTR_NAME = {
+    "damage": "DamageAmount",
+    "shield": "ShieldApplyAmount",
+    "burn": "BurnApplyAmount",
+    "poison": "PoisonApplyAmount",
+    "heal": "HealAmount",
+    "regen": "RegenApplyAmount",
 }
 _TARGETS_ATTR = {
     "haste": "HasteTargets",
@@ -1154,7 +1210,18 @@ def item_spec_from_card(
     self_kinds = _kinds_from_attrs(attrs)
     first_crit_chance = 0.0
     first_crit_uses = 0
-    for line in card.tooltips:
+    built = None
+    if getattr(card, "structure", None) and USE_STRUCTURED:
+        from backend import sim_structured
+
+        built = sim_structured.build(card.structure, tier, attrs, title=card.title, cooldown_ms=cooldown)
+        if built.ok:
+            on_use.extend(built.on_use if cooldown > 0 else [])
+            triggers.extend(built.triggers)
+            mods.extend(built.mods)
+        else:
+            built = None
+    for line in ([] if built is not None else card.tooltips):
         clean = re.sub(r"^\[[A-Za-z]+\]\s*", "", line)  # enchantment prefix from get_effective_item
         m_crit = _FIRST_USES_CRIT_RE.match(clean.strip().rstrip("."))
         if m_crit:
@@ -1191,6 +1258,12 @@ def item_spec_from_card(
         first_uses_crit_count=first_crit_uses,
         size=str(getattr(card, "size", "") or ""),
         mods=mods,
+        attrs=dict(attrs),
+        hidden_tags=list(getattr(card, "hidden_tags", []) or []),
+        enchantment=str(getattr(card, "active_enchantment", "") or ""),
+        heroes=list(getattr(card, "heroes", []) or []),
+        has_random=bool(built is not None and built.has_random),
+        structured=built is not None,
     )
 
 
@@ -1208,6 +1281,14 @@ def _skill_triggers(
     attrs = _attrs_for_tier(tier_attrs, starting, starting) if tier_attrs else {}
     refs = _hidden_refs(getattr(skill, "hidden_tags", ()))
     self_kinds = _kinds_from_attrs(attrs)
+    if getattr(skill, "structure", None) and USE_STRUCTURED:
+        from backend import sim_structured
+
+        built = sim_structured.build(skill.structure, starting, attrs, title=skill.title, is_skill=True)
+        if built.ok:
+            out.extend(built.triggers)
+            mods.extend(built.mods)
+            return out
     for line in skill.tooltips:
         if not _classify_line(line, attrs, tags, "", None, out, mods, refs, self_kinds):
             key = f"{skill.title}: {line}"
@@ -1293,9 +1374,11 @@ def from_run_state(run_state: Any, gamedata: "GameData") -> CombatantSpec:
     hp = run_state.health_max or run_state.health or DEFAULT_PLAYER_HP
     items = [(o.template_id, o.tier, o.enchantment, o.socket) for o in run_state.board]
     skills = [str(s.get("template_id") or "") for s in run_state.skills]
-    return _build_combatant(
+    spec = _build_combatant(
         run_state.hero or "Speler", hp, gamedata, items, skills, dict(run_state.slot_effects)
     )
+    spec.hero = str(run_state.hero or "")
+    return spec
 
 
 def _field(obj: Any, *names: str, default: Any = None) -> Any:
@@ -1371,7 +1454,7 @@ def from_combat_record(fight: dict[str, Any], gamedata: "GameData", side: str) -
 class _Item:
     __slots__ = (
         "spec", "side", "idx", "remaining", "haste", "slow", "freeze", "ammo", "uses",
-        "destroyed", "chilled", "heated", "flying", "add", "mult",
+        "destroyed", "chilled", "heated", "flying", "add", "mult", "xtags",
     )
 
     def __init__(self, spec: ItemSpec, side: int, idx: int) -> None:
@@ -1390,6 +1473,7 @@ class _Item:
         self.flying = False
         self.add: dict[str, float] = {}
         self.mult: dict[str, float] = {}
+        self.xtags: set[str] = set()
 
     def base_rate(self) -> float:
         if self.freeze > 0:
@@ -1415,7 +1499,7 @@ class _Item:
 class _Side:
     __slots__ = (
         "spec", "hp", "max_hp", "shield", "burn", "poison", "regen", "items", "triggers",
-        "rage", "rage_gained", "enraged_remaining", "fired_once",
+        "rage", "rage_gained", "enraged_remaining", "fired_once", "padd", "tempo", "revived",
     )
 
     def __init__(self, spec: CombatantSpec, side: int) -> None:
@@ -1435,6 +1519,13 @@ class _Side:
         self.rage_gained = 0.0
         self.enraged_remaining = 0.0
         self.fired_once: set[int] = set()
+        self.padd: dict[str, float] = {}
+        self.tempo = 0.0
+        self.revived = False
+
+
+def _call_val(v: Any, fight: Any, side_idx: int, src: Any) -> float:
+    return float(v(fight, side_idx, src, set())) if callable(v) else float(v)
 
 
 def _adjacent(a: ItemSpec, b: ItemSpec) -> bool:
@@ -1447,14 +1538,39 @@ class _Fight:
         self.sides = (_Side(player, 0), _Side(monster, 1))
         self.t = 0.0
         self.storm_pulses = 0
+        self.tsrc: _Item | None = None  # item dat de huidige trigger veroorzaakte (TriggerSource)
+        self.ttgt: list[_Item] = []  # doelen van de actie die de trigger veroorzaakte (TriggerTarget)
         self._side_has_mods = [
             bool(s.spec.mods) or any(it.spec.mods for it in s.items) for s in self.sides
         ]
+        # modifiers met een selectie op de tegenstander/beide kanten werken over de borden heen
+        self._cross = any(
+            m.sel is not None and m.sel.side != "own"
+            for s in self.sides
+            for m in list(s.spec.mods) + [m for it in s.items for m in it.spec.mods]
+        )
+        if self._cross:
+            self._side_has_mods = [True, True]
+        # index per kant: attribuut -> [(eigenaar, modifier)] (de mods zelf veranderen niet tijdens het gevecht)
+        self._mod_index: list[dict[str, list]] = [{}, {}]
+        for i, sd in enumerate(self.sides):
+            for owner, mod in self._active_mods(sd):
+                self._mod_index[i].setdefault(mod.attr, []).append((owner, mod))
+        self._has_cd = [
+            any(a in self._mod_index[i] for a in ("cooldown_pct", "cooldown_flat", "cooldown_add")) for i in (0, 1)
+        ]
+        self._init_tags()
         for side in self.sides:
+            for it in side.items:
+                if it.spec.structured and it.spec.ammo_max:
+                    add_a, mult_a = self._item_attr_add_mult(side, it, "ammo_max")
+                    it.ammo = max(1, int(round((it.spec.ammo_max + add_a) * mult_a)))
             add_pct = self._player_add(side, "max_hp_pct")
-            if add_pct:
-                side.max_hp = side.max_hp * (1.0 + add_pct / 100.0)
+            add_abs = self._player_add(side, "max_hp")
+            if add_pct or add_abs:
+                side.max_hp = side.max_hp * (1.0 + add_pct / 100.0) + add_abs
                 side.hp = side.max_hp
+            side.regen += self._player_add(side, "regen_add")
 
     # -- modifier resolution -------------------------------------------------
     def _active_mods(self, side: _Side):
@@ -1465,6 +1581,17 @@ class _Fight:
                 continue
             for mod in it.spec.mods:
                 yield it, mod
+        if self._cross:
+            other = self.sides[1] if side is self.sides[0] else self.sides[0]
+            for mod in other.spec.mods:
+                if mod.sel is not None and mod.sel.side != "own":
+                    yield None, mod
+            for it in other.items:
+                if it.destroyed:
+                    continue
+                for mod in it.spec.mods:
+                    if mod.sel is not None and mod.sel.side != "own":
+                        yield it, mod
 
     def _mod_cond(self, side: _Side, cond: str) -> bool:
         if not cond:
@@ -1482,6 +1609,8 @@ class _Fight:
         return max(active, key=lambda it: it.spec.position) if rightmost else min(active, key=lambda it: it.spec.position)
 
     def _mod_target_item(self, side: _Side, mod: Modifier, owner: _Item | None, item: _Item) -> bool:
+        if mod.sel is not None:
+            return self._sel_match(mod.sel, owner, item, 0 if side is self.sides[0] else 1)
         t = mod.target
         if t == "player":
             return False
@@ -1545,7 +1674,9 @@ class _Fight:
                 return self._item_crit_pct(side, item, seen) * amount
         return 0.0
 
-    def _mod_value(self, side: _Side, item: _Item | None, mod: Modifier, seen: set[tuple[int, str]]) -> float:
+    def _mod_value(self, side: _Side, item: _Item | None, mod: Modifier, seen: set[tuple[int, str]], owner: _Item | None = None) -> float:
+        if mod.val is not None:
+            return mod.val(self, owner.side if owner is not None else (0 if side is self.sides[0] else 1), owner, item, seen)
         if not mod.per:
             return mod.amount
         if mod.per == "rage_gained":
@@ -1556,11 +1687,13 @@ class _Fight:
 
     def _base_kind_amount(self, spec: ItemSpec, kind: str) -> float:
         for eff in spec.on_use:
-            if eff.kind == kind and not eff.per and not eff.per_item_attr:
+            if eff.kind == kind and not eff.per and not eff.per_item_attr and eff.val is None:
                 return eff.amount
         for trg in spec.triggers:
-            if trg.effect.kind == kind and not trg.effect.per:
+            if trg.effect.kind == kind and not trg.effect.per and trg.effect.val is None:
                 return trg.effect.amount
+        if spec.structured and kind in _KIND_ATTR_NAME:
+            return float(_num(spec.attrs.get(_KIND_ATTR_NAME[kind])) or 0.0)
         return 0.0
 
     def _item_attr_add_mult(
@@ -1580,13 +1713,20 @@ class _Fight:
         key = (id(item), attr)
         if key in seen:
             return add, mult
+        mods = self._mod_index[side_idx].get(attr)
+        if not mods:
+            return add, mult
         seen = seen | {key}
-        for owner, mod in self._active_mods(side):
-            if mod.attr != attr or not self._mod_cond(side, mod.condition):
+        for owner, mod in mods:
+            if owner is not None and owner.destroyed:
+                continue
+            if not self._mod_cond(side, mod.condition):
                 continue
             if not self._mod_target_item(side, mod, owner, item):
                 continue
-            val = self._mod_value(side, item, mod, seen)
+            if mod.prereqs and not self._prereqs_ok(mod.prereqs, owner.side if owner is not None else item.side, owner):
+                continue
+            val = self._mod_value(side, item, mod, seen, owner)
             if mod.mode == "multiply":
                 mult *= val
             else:
@@ -1615,22 +1755,26 @@ class _Fight:
         return max(0.0, (base + add) * mult)
 
     def _player_add(self, side: _Side, attr: str) -> float:
-        total = 0.0
-        for _, mod in self._active_mods(side):
+        total = side.padd.get(attr, 0.0)
+        for owner, mod in self._active_mods(side):
             if mod.target != "player" or mod.attr != attr or not self._mod_cond(side, mod.condition):
                 continue
-            val = self._mod_value(side, None, mod, set())
+            if mod.prereqs and not self._prereqs_ok(mod.prereqs, 0 if side is self.sides[0] else 1, owner):
+                continue
+            val = self._mod_value(side, None, mod, set(), owner)
             if mod.mode == "add":
                 total += val
         return total
 
     def _player_mult(self, side: _Side, attr: str) -> float:
         total = 1.0
-        for _, mod in self._active_mods(side):
+        for owner, mod in self._active_mods(side):
             if mod.target != "player" or mod.attr != attr or not self._mod_cond(side, mod.condition):
                 continue
+            if mod.prereqs and not self._prereqs_ok(mod.prereqs, 0 if side is self.sides[0] else 1, owner):
+                continue
             if mod.mode == "multiply":
-                total *= self._mod_value(side, None, mod, set())
+                total *= self._mod_value(side, None, mod, set(), owner)
         return total
 
     def _rage_max(self, side: _Side) -> float:
@@ -1643,7 +1787,7 @@ class _Fight:
     def _item_rate(self, side: _Side, it: _Item) -> float:
         rate = it.base_rate()
         side_idx = 0 if side is self.sides[0] else 1
-        if not self._side_has_mods[side_idx] and not it.add and not it.mult:
+        if not self._has_cd[side_idx] and not it.add and not it.mult:
             return rate
         add_cdr, mult_cdr = self._item_attr_add_mult(side, it, "cooldown_pct")
         pct = add_cdr * mult_cdr
@@ -1686,7 +1830,166 @@ class _Fight:
         side.burn = max(0.0, side.burn - side.burn * HEAL_CLEANSE)
         side.poison = max(0.0, side.poison - side.poison * HEAL_CLEANSE)
 
+    # -- dynamische types (aura's die types toevoegen) ---------------------------
+    def _tags(self, item: _Item) -> set[str]:
+        return set(item.spec.tags) | item.xtags
+
+    def _init_tags(self) -> None:
+        mods = [
+            (own, it, m)
+            for own, side in enumerate(self.sides)
+            for it, m in ([(None, m) for m in side.spec.mods] + [(i, m) for i in side.items for m in i.spec.mods])
+            if m.attr == "addtags"
+        ]
+        if not mods:
+            return
+        for _ in range(2):  # twee rondes: voorwaarden kunnen op eerder toegevoegde types leunen
+            for own, owner, m in mods:
+                for side_i, side in enumerate(self.sides):
+                    for it in side.items:
+                        if m.sel is None or not self._sel_match(m.sel, owner, it, own):
+                            continue
+                        if m.prereqs and not self._prereqs_ok(m.prereqs, own, owner):
+                            continue
+                        add = set(m.tags)
+                        if m.tags_from is not None:
+                            for src in self._sel_items(m.tags_from, own, owner, pick=False):
+                                add |= self._tags(src)
+                        it.xtags |= add
+
+    # -- gestructureerde selecties, voorwaarden en waarden ----------------------
+    def _pool(self, sel: Sel, own_idx: int) -> list[_Item]:
+        out: list[_Item] = []
+        if sel.side in ("own", "both"):
+            out.extend(i for i in self.sides[own_idx].items if not i.destroyed)
+        if sel.side in ("enemy", "both"):
+            out.extend(i for i in self.sides[1 - own_idx].items if not i.destroyed)
+        return out
+
+    def _sel_match(self, sel: Sel, owner: _Item | None, item: _Item, own_idx: int) -> bool:
+        """Valt ``item`` onder de selectie ``sel`` van ``owner`` (None = speler/skill)?"""
+        if item.destroyed:
+            return False
+        if sel.side == "own" and item.side != own_idx:
+            return False
+        if sel.side == "enemy" and item.side == own_idx:
+            return False
+        rel = sel.rel
+        if rel == "self":
+            if owner is None or item is not owner:
+                return False
+        elif rel == "source":
+            if self.tsrc is None or item is not self.tsrc:
+                return False
+        elif rel == "target":
+            if item not in self.ttgt:
+                return False
+        elif rel in ("adjacent", "left", "right", "allleft", "allright"):
+            if owner is None or item.side != owner.side:
+                return False
+            if item is owner:
+                return sel.include_self and self._sel_pred(sel, owner, item)
+            if rel == "adjacent":
+                if not _adjacent(owner.spec, item.spec):
+                    return False
+            elif rel in ("left", "allleft"):
+                if item.spec.position >= owner.spec.position:
+                    return False
+                if rel == "left" and not self._nearest_ok(owner, item, -1, sel):
+                    return False
+            else:
+                if item.spec.position <= owner.spec.position:
+                    return False
+                if rel == "right" and not self._nearest_ok(owner, item, 1, sel):
+                    return False
+        elif rel in ("leftmost", "rightmost"):
+            pool = [i for i in self._pool(sel, own_idx) if self._sel_pred(sel, owner, i)]
+            if sel.exclude_self and owner is not None:
+                pool = [i for i in pool if i is not owner]
+            if not pool:
+                return False
+            ex = max(pool, key=lambda i: i.spec.position) if rel == "rightmost" else min(pool, key=lambda i: i.spec.position)
+            return ex is item
+        if sel.exclude_self and owner is not None and item is owner:
+            return False
+        return self._sel_pred(sel, owner, item)
+
+    def _nearest_ok(self, owner: _Item, item: _Item, sign: int, sel: Sel) -> bool:
+        """``left``/``right``: alleen het dichtstbijzijnde item (dat aan de voorwaarde voldoet)."""
+        best = None
+        for i in self.sides[owner.side].items:
+            if i.destroyed or i is owner or (i.spec.position - owner.spec.position) * sign <= 0:
+                continue
+            if not self._sel_pred(sel, owner, i):
+                continue
+            if best is None or abs(i.spec.position - owner.spec.position) < abs(best.spec.position - owner.spec.position):
+                best = i
+        return best is item
+
+    def _sel_pred(self, sel: Sel, owner: _Item | None, item: _Item) -> bool:
+        return sel.pred is None or bool(sel.pred(self, owner, item))
+
+    def _sel_items(self, sel: Sel, own_idx: int, src: _Item | None, pick: bool = True) -> list[_Item]:
+        if sel.rel == "source":
+            return [self.tsrc] if self.tsrc is not None and not self.tsrc.destroyed and self._sel_pred(sel, src, self.tsrc) else []
+        if sel.rel == "target":
+            return [i for i in self.ttgt if not i.destroyed and self._sel_pred(sel, src, i)]
+        pool = self._pool(sel, own_idx)
+        out = [i for i in pool if self._sel_match(sel, src, i, own_idx)]
+        if pick and out and (sel.count > 0 or sel.count_val is not None):
+            n = sel.count
+            if sel.count_val is not None:
+                n = int(round(sel.count_val(self, own_idx, src, set())))
+            if n > 0 and len(out) > n:
+                out = self.rng.sample(out, n)
+        return out
+
+    def _prereqs_ok(self, prereqs: tuple, side_idx: int, src: _Item | None) -> bool:
+        for pr in prereqs:
+            if not pr(self, side_idx, src):
+                return False
+        return True
+
+    def _item_attr_named(self, item: _Item, name: str, seen: set[tuple[int, str]] | None = None) -> float:
+        side = self.sides[item.side]
+        if name == "Flying":
+            return 1.0 if item.flying else 0.0
+        if name == "Heated":
+            return 1.0 if item.heated else 0.0
+        if name == "Chilled":
+            return 1.0 if item.chilled else 0.0
+        if name in ("Haste", "Slow", "Freeze"):
+            return 1.0 if getattr(item, name.lower()) > 0 else 0.0
+        if name == "CooldownMax":
+            return float(item.spec.cooldown_ms)
+        if name == "Ammo":
+            return float(item.ammo)
+        if name in ("TempoCost", "SellPrice", "BuyPrice"):
+            return float(_num(item.spec.attrs.get(name)) or 0.0)
+        if name == "AmmoMax":
+            return float(item.spec.ammo_max)
+        if name == "CritChance":
+            return self._item_crit_pct(side, item, seen)
+        if name == "Multicast":
+            add, mult = self._item_attr_add_mult(side, item, "multicast", seen)
+            return (item.spec.multicast + add) * mult
+        for kind, attr in _KIND_ATTR_NAME.items():
+            if attr == name:
+                return self._item_attr_value(side, item, kind, seen)
+        if name.startswith("Custom_"):
+            key = name.lower()
+            add, mult = self._item_attr_add_mult(side, item, key, seen)
+            return (float(_num(item.spec.attrs.get(name)) or 0.0) + add) * mult
+        return 0.0
+
     def _card_targets(self, src: _Item | None, own: _Side, eff: Effect) -> list[_Item]:
+        if eff.sel is not None:
+            sel = eff.sel
+            if src is not None and eff.kind in ("slow", "freeze") and sel.count:
+                add_t, mult_t = self._item_attr_add_mult(own, src, eff.kind + "_targets")
+                sel = Sel(**{**sel.__dict__, "count": sel.count + int(round(add_t * mult_t))})
+            items = self._sel_items(sel, 0 if own is self.sides[0] else 1, src)
+            return [i for i in items if i.spec.cooldown_ms > 0 or eff.kind in ("destroy", "disable")]
         side_idx = 0 if own is self.sides[0] else 1
         # Slow/Freeze hit the enemy board; Haste/Charge/Reload the own board.
         target_side = self.sides[1 - side_idx] if eff.kind in ("slow", "freeze") else own
@@ -1722,6 +2025,8 @@ class _Fight:
         return self.rng.sample(cands, count)
 
     def _buff_targets(self, src: _Item | None, own: _Side, eff: Effect) -> list[_Item]:
+        if eff.sel is not None:
+            return self._sel_items(eff.sel, 0 if own is self.sides[0] else 1, src)
         items = [it for it in own.items if not it.destroyed]
         t = eff.target
         if t == "self":
@@ -1773,17 +2078,24 @@ class _Fight:
     def _apply_buff(self, src: _Item | None, own: _Side, foe: _Side, eff: Effect) -> None:
         for it in self._buff_targets(src, own, eff):
             val = eff.amount
-            if eff.per:
+            if eff.val is not None:
+                val = eff.val(self, 0 if own is self.sides[0] else 1, src, set())
+            elif eff.per:
                 val = self._per_amount(eff.per, eff.amount, own, it, foe, set())
+            if eff.attr == "ammo_max":
+                it.ammo += int(round(val * eff.sign))
+                continue
             if eff.mode == "multiply":
                 it.mult[eff.attr] = it.mult.get(eff.attr, 1.0) * val
             else:
-                it.add[eff.attr] = it.add.get(eff.attr, 0.0) + val
+                it.add[eff.attr] = it.add.get(eff.attr, 0.0) + val * eff.sign
 
     def _effect_base(self, own: _Side, foe: _Side, src: _Item | None, eff: Effect) -> float:
+        if eff.val is not None:
+            return eff.val(self, 0 if own is self.sides[0] else 1, src, set())
         if eff.per:
             return self._per_amount(eff.per, eff.amount, own, src, foe, set())
-        if src is not None and (eff.kind in KINDS_PLAYER or eff.kind == "charge"):
+        if src is not None and (eff.kind in KINDS_PLAYER or eff.kind in ("charge", "haste", "slow", "freeze")):
             add, mult = self._item_attr_add_mult(own, src, eff.kind)
             return (eff.amount + add) * mult
         return eff.amount
@@ -1791,6 +2103,8 @@ class _Fight:
     def _state_targets(self, src: _Item | None, own: _Side, eff: Effect) -> list[_Item]:
         """Targets for fly/heat: own items (also without cooldown) not yet in that state."""
         attr = "flying" if eff.kind == "fly" else "heated"
+        if eff.sel is not None:
+            return [i for i in self._sel_items(eff.sel, 0 if own is self.sides[0] else 1, src) if not getattr(i, attr)]
         cands = [i for i in own.items if not i.destroyed and not getattr(i, attr)]
         if src is None:
             return cands if eff.target == "all" else self.rng.sample(cands, min(eff.count, len(cands)))
@@ -1840,6 +2154,8 @@ class _Fight:
     def apply(self, src: _Item | None, side_idx: int, eff: Effect, crit: bool, depth: int) -> None:
         own = self.sides[side_idx]
         foe = self.sides[1 - side_idx]
+        if eff.prereqs and not self._prereqs_ok(eff.prereqs, side_idx, src):
+            return
         if eff.condition in ("heated", "chilled"):
             if src is None or not getattr(src, eff.condition):
                 return
@@ -1848,8 +2164,9 @@ class _Fight:
         k = eff.kind
         if k == "destroy":
             if src is not None and not src.destroyed:
-                src.destroyed = True
+                # eerst de "when destroyed"-triggers (het item telt dan nog mee), daarna pas uitschakelen
                 self._fire_event(side_idx, "destroyed", src, depth)
+                src.destroyed = True
             return
         if k == "buff":
             self._apply_buff(src, own, foe, eff)
@@ -1859,28 +2176,94 @@ class _Fight:
             own.burn *= keep
             own.poison *= keep
             return
+        if k in ("burn_remove", "poison_remove"):
+            amt = self._effect_base(own, foe, src, eff)
+            if k == "burn_remove":
+                own.burn = max(0.0, own.burn - amt)
+            else:
+                own.poison = max(0.0, own.poison - amt)
+            return
+        if k == "player_attr":
+            amt = self._effect_base(own, foe, src, eff) * eff.sign
+            if eff.attr == "max_hp":
+                own.max_hp += amt
+                own.hp += amt
+            elif eff.attr == "regen_add":
+                own.regen += amt
+            elif eff.attr == "damage_taken_pct":
+                own.padd["damage_taken_pct"] = own.padd.get("damage_taken_pct", 0.0) + amt
+            return
+        if k in ("disable", "forceuse", "fly_stop", "fly_toggle", "destroy_card"):
+            for it in self._card_targets(src, own, eff) if k != "fly_stop" and k != "fly_toggle" else self._sel_items(eff.sel, side_idx, src):
+                if k == "disable":
+                    it.freeze = 1e9
+                elif k == "forceuse":
+                    if depth < MAX_TRIGGER_DEPTH and not it.destroyed:
+                        self.use_item(it, depth + 1)
+                elif k == "destroy_card":
+                    if not it.destroyed:
+                        self._fire_event(it.side, "destroyed", it, depth)
+                        it.destroyed = True
+                        self._fire_event(side_idx, "destruction", src, depth, [it])
+                elif k == "fly_stop":
+                    if it.flying:
+                        it.flying = False
+                        self._fire_event(it.side, "fly_stop", it, depth)
+                else:  # fly_toggle
+                    it.flying = not it.flying
+                    self._fire_event(it.side, "fly_start" if it.flying else "fly_stop", it, depth)
+            return
+        if eff.cost is not None:
+            cost = _call_val(eff.cost, self, side_idx, src)
+            if own.tempo + 1e-9 < cost:
+                return
+            own.tempo -= cost
         amount = self._effect_base(own, foe, src, eff)
         if k == "rage":
             self._gain_rage(side_idx, amount, depth)
             return
-        amount *= 2.0 if crit and k in KINDS_PLAYER else 1.0
+        if k == "tempo":
+            own.tempo += amount
+            return
+        if crit and k in KINDS_PLAYER:
+            cd, cdm = (0.0, 1.0) if src is None else self._item_attr_add_mult(own, src, "crit_damage")
+            amount *= 2.0 + (cd * cdm) / 100.0
+        victims: list[_Side] = []
+        if k in KINDS_PLAYER:
+            on = eff.on or ("foe" if k in ("damage", "burn", "poison") else "self")
+            if on in ("foe", "both"):
+                victims.append(foe)
+            if on in ("self", "both"):
+                victims.append(own)
+        targets: list[_Item] | None = None
         if k == "damage":
-            self._damage(foe, amount)
-            if src is not None and self._item_has_lifesteal(own, src):
-                self._heal(own, amount)
+            for victim in victims:
+                dealt = self._damage(victim, amount)
+                if src is not None and self._item_has_lifesteal(own, src):
+                    self._heal(own, amount)
+                if dealt > 0:
+                    v_idx = 0 if victim is self.sides[0] else 1
+                    self._fire_event(v_idx, "hp_loss", None, depth)
+                    self._fire_event(1 - v_idx, "foe_hp_loss", None, depth)
         elif k == "shield":
             if eff.per_item_attr == "chilled":
                 chilled = sum(1 for i in own.items if i.chilled and not i.destroyed)
                 amount *= chilled
-            own.shield += amount
+            for victim in victims:
+                victim.shield += amount
         elif k == "burn":
-            foe.burn += amount
+            for victim in victims:
+                victim.burn += amount
         elif k == "poison":
-            foe.poison += amount
+            for victim in victims:
+                victim.poison += amount
         elif k == "heal":
-            self._heal(own, amount)
+            for victim in victims:
+                self._heal(victim, amount)
+                self._fire_event(0 if victim is self.sides[0] else 1, "hp_gain", None, depth)
         elif k == "regen":
-            own.regen += amount
+            for victim in victims:
+                victim.regen += amount
         elif k in ("fly", "heat"):
             for it in self._state_targets(src, own, eff):
                 if k == "heat":
@@ -1889,26 +2272,41 @@ class _Fight:
                     it.flying = True
                     self._fire_event(side_idx, "fly_start", it, depth)
         elif k == "chill":
-            cands = [i for i in own.items if i is not src and not i.chilled and not i.destroyed]
-            if cands:
-                if eff.target != "all" and len(cands) > eff.count:
+            if eff.sel is not None:
+                cands = [i for i in self._sel_items(eff.sel, side_idx, src) if not i.chilled]
+            else:
+                cands = [i for i in own.items if i is not src and not i.chilled and not i.destroyed]
+                if cands and eff.target != "all" and len(cands) > eff.count:
                     cands = self.rng.sample(cands, eff.count)
-                for it in cands:
-                    it.chilled = True
+            for it in cands:
+                it.chilled = True
         else:
             secs = amount / 1000.0
-            for it in self._card_targets(src, own, eff):
+            targets = self._card_targets(src, own, eff)
+            for it in targets:
                 if k == "haste":
+                    gained = it.haste <= 0
                     it.haste += secs
                 elif k == "slow":
-                    it.slow += secs
+                    gained = it.slow <= 0
+                    red, mred = self._item_attr_add_mult(self.sides[it.side], it, "slow_reduction")
+                    it.slow += secs * max(0.0, 1.0 - min(100.0, red * mred) / 100.0)
                 elif k == "freeze":
-                    it.freeze += secs
+                    gained = it.freeze <= 0
+                    red, mred = self._item_attr_add_mult(self.sides[it.side], it, "freeze_reduction")
+                    it.freeze += secs * max(0.0, 1.0 - min(100.0, red * mred) / 100.0)
                 elif k == "charge":
+                    gained = False
                     it.remaining = max(0.0, it.remaining - secs)
-                elif k == "reload":
+                else:  # reload
+                    gained = False
                     it.ammo = it.spec.ammo_max
-        self._fire_event(side_idx, k, src, depth)
+                    self._fire_event(it.side, "ammo_gain", it, depth)
+                if gained:
+                    self._fire_event(it.side, k + "_gain", it, depth)
+        if k in KINDS_PLAYER and eff.on in ("self", "both") and own in victims:
+            self._fire_event(side_idx, k + "_self", src, depth)
+        self._fire_event(side_idx, k, src, depth, targets)
 
     @staticmethod
     def _has_tag(item: _Item, tag: str) -> bool:
@@ -1917,12 +2315,41 @@ class _Fight:
             return bool(getattr(item, tag[1:].lower(), False))
         return tag in item.spec.tags
 
-    def _fire_event(self, side_idx: int, event: str, src: _Item | None, depth: int) -> None:
+    def _fire_event(
+        self, side_idx: int, event: str, src: _Item | None, depth: int, targets: list[_Item] | None = None
+    ) -> None:
         if depth >= MAX_TRIGGER_DEPTH:
             return
         side = self.sides[side_idx]
         for owner, trg in side.triggers:
             ev = trg.event
+            if trg.sel is not None:
+                # gestructureerde trigger: gebeurtenis moet overeenkomen en het veroorzakende item aan de selectie voldoen
+                if ev != event:
+                    continue
+                if trg.sel.rel == "self":
+                    if src is None or src is not owner:
+                        continue
+                elif src is not None:
+                    if not self._sel_match(trg.sel, owner, src, side_idx):
+                        continue
+                if targets is not None and not targets and event in KINDS_CARD:
+                    continue  # actie trof niets: geen "performed"-gebeurtenis
+                if trg.tsel is not None:
+                    if not targets or not any(self._sel_match(trg.tsel, owner, t, side_idx) for t in targets):
+                        continue
+                if owner is not None and owner.destroyed and event != "destroyed":
+                    continue
+                if trg.once:
+                    if id(trg) in side.fired_once:
+                        continue
+                    side.fired_once.add(id(trg))
+                prev_src, prev_tgt = self.tsrc, self.ttgt
+                self.tsrc, self.ttgt = src, list(targets or [])
+                for eff in [trg.effect] + list(trg.extra_effects):
+                    self.apply(owner, side_idx, eff, False, depth + 1)
+                self.tsrc, self.ttgt = prev_src, prev_tgt
+                continue
             if event == "use":
                 if ev != "use" or src is None:
                     continue
@@ -1965,7 +2392,7 @@ class _Fight:
             for eff in [trg.effect] + list(trg.extra_effects):
                 self.apply(owner, side_idx, eff, False, depth + 1)
 
-    def use_item(self, it: _Item) -> None:
+    def use_item(self, it: _Item, depth: int = 0) -> None:
         sp = it.spec
         side = self.sides[it.side]
         add_mc, mult_mc = self._item_attr_add_mult(side, it, "multicast")
@@ -1977,6 +2404,8 @@ class _Fight:
                 break
             if sp.ammo_max:
                 it.ammo -= 1
+                self._fire_event(it.side, "ammo_loss", it, depth)
+            self._fire_event(it.side, "before_use", it, depth)
             it.uses += 1
             crit_points = sp.crit_chance * 100.0
             if sp.first_uses_crit_count and it.uses <= sp.first_uses_crit_count:
@@ -1987,11 +2416,11 @@ class _Fight:
             for eff in sp.on_use:
                 if it.destroyed:
                     break
-                self.apply(it, it.side, eff, crit, 0)
+                self.apply(it, it.side, eff, crit, depth)
             if crit:
-                self._fire_event(it.side, "crit", it, 0)
-            self._fire_event(it.side, "use", it, 0)
-            self._fire_event(1 - it.side, "enemy_use", None, 0)
+                self._fire_event(it.side, "crit", it, depth)
+            self._fire_event(it.side, "use", it, depth)
+            self._fire_event(1 - it.side, "enemy_use", None, depth)
         if not it.destroyed:
             it.remaining = sp.cooldown_ms / 1000.0
 
@@ -2115,11 +2544,15 @@ def _is_deterministic(*specs: CombatantSpec) -> bool:
                     return False
                 if eff.kind in KINDS_CARD and eff.target == "random":
                     return False
+                if eff.sel is not None and (eff.sel.count or eff.sel.count_val is not None):
+                    return False
         for t in trig:
             for eff in [t.effect] + list(t.extra_effects):
                 if eff.kind == "buff" and eff.attr == "crit":
                     return False
                 if eff.kind in KINDS_CARD and eff.target == "random":
+                    return False
+                if eff.sel is not None and (eff.sel.count or eff.sel.count_val is not None):
                     return False
     return True
 
