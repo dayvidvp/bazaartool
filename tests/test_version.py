@@ -87,11 +87,15 @@ class TestVersion(unittest.TestCase):
         self.assertEqual(data["version"], __version__)
         self.assertTrue(re.fullmatch(r"[0-9a-f]{4,}|onbekend", data["build"]))
         self.assertEqual(len(data["changelog"]), 1)
-        self.assertEqual(data["changelog"][0]["sections"][0]["title"], "Added")
+        first_en = load_changelog("en")[0]["sections"][0]["title"]
+        self.assertTrue(first_en)
+        self.assertEqual(data["changelog"][0]["sections"][0]["title"], first_en)
 
         r_nl = client.get("/api/version", params={"lang": "xx"})
         self.assertEqual(r_nl.status_code, 200)
-        self.assertEqual(r_nl.json()["changelog"][0]["sections"][0]["title"], "Toegevoegd")
+        first_nl = load_changelog("nl")[0]["sections"][0]["title"]
+        self.assertTrue(first_nl)
+        self.assertEqual(r_nl.json()["changelog"][0]["sections"][0]["title"], first_nl)
 
 
 if __name__ == "__main__":
