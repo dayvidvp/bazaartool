@@ -6,6 +6,20 @@ versies volgen [Semantic Versioning](https://semver.org/lang/nl/). De versie zel
 staat in `backend/version.py`; het buildnummer is de korte git-commit-hash.
 De Engelse versie staat in `CHANGELOG.en.md`.
 
+## [0.10.0] - 2026-12-15
+
+### Toegevoegd
+- Encounter-aanbevelingen waarschuwen wanneer de slaagkans een ondergrens is omdat een of meer effecten niet in de simulatie zijn meegenomen (HOME-202).
+
+### Gewijzigd
+- Combat-simulatie: zelfvernietigende items (bommen), Spiked Buckler, Shoe Blade en Cooler worden nu meegerekend (HOME-199).
+- Combat-simulatie: Refractor-scaling, Rage-opbouw en Enraged-effecten (zoals CDR en triggers) worden nu meegerekend (HOME-200).
+- Combat-simulatie: Flying, Heat/Heated en extra Burn-interacties worden nu meegerekend (HOME-201).
+- De overlay is slanker: compactere header, tabs en kaarten en minder randen (HOME-203).
+
+### Opgelost
+- De testsuite draait onafhankelijk van je persoonlijke instellingen en een actueel `Player-prev.log` (HOME-197).
+
 ## [0.9.0] - 2026-12-12
 
 ### Toegevoegd
