@@ -125,6 +125,8 @@ class TestPayloadCache(unittest.TestCase):
             self.assertIn(key, payload["recommendations"][0])
         self.assertIn("purchase_plan", payload)
         self.assertIn("steps", payload["purchase_plan"])
+        self.assertIn("plan", payload)
+        self.assertIsInstance(payload["plan"], list)
 
     def test_optimizer_only_reruns_when_relevant_input_changes(self) -> None:
         ctx = _make_ctx()

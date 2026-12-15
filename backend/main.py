@@ -42,6 +42,7 @@ from .icon_worker import prefetch_in_subprocess
 from .log_watcher import LogWatcher, RunState, min_slots_for_socket_span
 from .mono_manager import MonoCaptureManager, is_frida_available, status_label
 from .ocr_scanner import HoverScanController, OcrScanner, OcrWorker, list_monitors
+from .plan import build_plan
 from .optimizer import (
     baseline_placement,
     build_purchase_plan,
@@ -220,10 +221,15 @@ class AppContext:
             "offered_skills": [dict(o) for o in st.offered_skills],
             "offered_encounters": [dict(o) for o in st.offered_encounters],
             "day": st.day,
+            "level": st.level,
             "gold": st.gold,
             "health": st.health_max or st.health,
             "phase": st.phase,
             "current_encounter": dict(st.current_encounter) if st.current_encounter else None,
+            "choice_context": dict(st.choice_context),
+            "reroll_cost": st.reroll_cost,
+            "rerolls_remaining": st.rerolls_remaining,
+            "stash_open": st.stash_open,
             "player": self._player_combatant(),
             "builds": builds,
         }
@@ -251,6 +257,11 @@ class AppContext:
                 inp["current_encounter"],
                 inp["player"],
                 inp["gold"],
+                inp["level"],
+                inp["choice_context"].get("kind"),
+                inp["reroll_cost"],
+                inp["rerolls_remaining"],
+                inp["stash_open"],
             )
         )
         return inp
@@ -389,6 +400,35 @@ class AppContext:
                 ),
                 "purchase_plan": purchase_plan,
             }
+            try:
+                plan_state = {
+                    "hero": inp["hero"],
+                    "day": inp["day"],
+                    "level": inp["level"],
+                    "gold": inp["gold"],
+                    "health": inp["health"],
+                    "health_max": inp["health"],
+                    "max_board_slots": inp["max_slots"],
+                    "phase": inp["phase"],
+                    "board": [o for o in inp["owned"] if o.section == "Player"],
+                    "stash": [o for o in inp["owned"] if o.section != "Player"],
+                    "skills": inp["skills"],
+                    "slot_effects": inp["slot_effects"],
+                    "offered_items": inp["offered_items"],
+                    "offered_skills": inp["offered_skills"],
+                    "offered_encounters": inp["offered_encounters"],
+                    "current_encounter": inp["current_encounter"],
+                    "choice_context": inp["choice_context"],
+                    "reroll_cost": inp["reroll_cost"],
+                    "rerolls_remaining": inp["rerolls_remaining"],
+                    "stash_open": inp["stash_open"],
+                }
+                recs["plan"] = build_plan(
+                    plan_state, self.gamedata, recs, lang=inp["language"]
+                )
+            except Exception:  # noqa: BLE001 - het plan mag de payload nooit breken
+                logger.exception("Kon stappenplan niet opbouwen")
+                recs["plan"] = []
             self._recs = (inp["key"], recs)
             self.last_recompute_ms = (time.perf_counter() - t0) * 1000.0
             return recs
@@ -414,6 +454,7 @@ class AppContext:
                 "basis": "sim",
                 "reasons": [],
             },
+            "plan": [],
         }
 
     def compute_payload(self) -> dict[str, Any]:
@@ -435,6 +476,7 @@ class AppContext:
             "skill_recommendations": recs["skill_recommendations"],
             "encounter_recommendations": recs["encounter_recommendations"],
             "purchase_plan": recs.get("purchase_plan", {}),
+            "plan": recs.get("plan", []),
             "upgrade_advice": recs["upgrade_advice"],
             "matched_builds": recs["matched_builds"],
             "combat": self.state.combat_summary(),
