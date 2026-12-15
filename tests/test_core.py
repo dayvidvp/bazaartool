@@ -17,7 +17,7 @@ from unittest.mock import patch
 from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 from backend.builds_store import BuildsStore
-from backend.config import BAZAAR_DATA_DIR, GAME_DATA_DB, LAST_CAPTURE_PNG, PLAYER_PREV_LOG
+from backend.config import BAZAAR_DATA_DIR, DATA_DIR, GAME_DATA_DB, LAST_CAPTURE_PNG, PLAYER_PREV_LOG
 from backend.gamedata import GameData
 from backend.icon_extractor import IconExtractor
 from backend.log_watcher import LogWatcher, OwnedItem, RunState
