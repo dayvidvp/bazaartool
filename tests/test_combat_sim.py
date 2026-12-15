@@ -1155,5 +1155,40 @@ class TestAdapters(unittest.TestCase):
         self.assertEqual(rep["brier"], 0.0)
 
 
+class TestHome202Recommendations(unittest.TestCase):
+    """Encounter-aanbevelingen waarschuwen bij niet-gesimuleerde effecten."""
+
+    @classmethod
+    def setUpClass(cls):
+        from backend import config
+        from backend.gamedata import GameData
+
+        if not config.GAME_DATA_DB.exists():
+            raise unittest.SkipTest("GameData.db niet gevonden")
+        cls.gd = GameData(config.GAME_DATA_DB)
+
+    def test_unsupported_effects_warn_in_encounter_reasons(self):
+        from backend import optimizer
+        from backend.i18n import tr
+        from backend.optimizer import recommend_encounters
+
+        monster = self.gd.get_monster_by_title("Chilly Charles")
+        offers = [{"template_id": monster.encounter_id}]
+        sword = cs.ItemSpec("Sword", 1000, on_use=[cs.Effect("damage", 50)])
+        ok = cs.CombatantSpec("P", 300, items=[sword])
+        bad = cs.CombatantSpec("P", 300, items=[sword], unsupported={"Odd: Gain 5 gold": 1})
+        # Chilly Charles heeft zelf nog niet-gesimuleerde effecten: vergelijk relatief
+
+        optimizer._WIN_CACHE.clear()
+        r = recommend_encounters("Vanessa", [], offers, [], self.gd, day=3, player=ok)[0]
+        base = r["win_unsupported"]
+        self.assertEqual(r["win_sim"]["unsupported_effects"], base)
+        self.assertEqual(bool(base), any(tr("enc.sim_unsupported", n=len(base)) == x for x in r["reasons"]))
+        optimizer._WIN_CACHE.clear()
+        r = recommend_encounters("Vanessa", [], offers, [], self.gd, day=3, player=bad)[0]
+        self.assertEqual(r["win_unsupported"], {**base, "Odd: Gain 5 gold": 1})
+        self.assertIn(tr("enc.sim_unsupported", n=len(base) + 1), r["reasons"])
+
+
 if __name__ == "__main__":
     unittest.main()
