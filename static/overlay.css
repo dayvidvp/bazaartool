@@ -1574,3 +1574,192 @@ body {
   background: rgba(244, 164, 66, 0.08);
   font-weight: 500;
 }
+
+/* HOME-215: compact genummerd stappenplan (stijl HOME-203) */
+.plan-card {
+  background: var(--surface);
+  border-radius: 8px;
+  padding: 5px 7px;
+  margin-bottom: 5px;
+}
+.plan-card[hidden] {
+  display: none;
+}
+.plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.plan-head-left {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.plan-title {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.plan-screen-chip {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  color: var(--text);
+  line-height: 1.5;
+}
+.plan-marker-dot {
+  font-size: 10.5px;
+  line-height: 1;
+  opacity: 0.85;
+}
+.plan-toggle {
+  border: none;
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  line-height: 1.4;
+}
+.plan-toggle:hover {
+  color: var(--text);
+}
+.plan-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.plan-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 2px 3px;
+  margin: 0 -3px;
+  border-radius: 6px;
+}
+.plan-step.is-linked {
+  cursor: pointer;
+}
+.plan-step.is-linked:hover,
+.plan-step.is-linked:focus-visible {
+  background: var(--surface-alt);
+  outline: none;
+}
+.plan-num {
+  flex: 0 0 16px;
+  height: 16px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  margin-top: 1px;
+  background: var(--surface-alt);
+  color: var(--text);
+}
+.plan-step.type-buy .plan-num,
+.plan-step.type-choice .plan-num {
+  color: var(--good);
+  background: rgba(63, 209, 122, 0.16);
+}
+.plan-step.type-move .plan-num,
+.plan-step.type-to_board .plan-num,
+.plan-step.type-upgrade .plan-num,
+.plan-step.type-enchant .plan-num {
+  color: var(--accent, #5ea1ff);
+  background: rgba(94, 161, 255, 0.16);
+}
+.plan-step.type-sell .plan-num,
+.plan-step.type-to_stash .plan-num {
+  color: var(--warn);
+  background: rgba(244, 164, 66, 0.16);
+}
+.plan-step.type-reroll .plan-num,
+.plan-step.type-leave .plan-num {
+  color: var(--muted);
+}
+.plan-body {
+  min-width: 0;
+  flex: 1;
+}
+.plan-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  line-height: 1.28;
+}
+.plan-text {
+  color: var(--text);
+  font-weight: 500;
+}
+.plan-step.type-leave .plan-text {
+  color: var(--muted);
+  font-weight: 400;
+}
+.plan-reason {
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.plan-delta {
+  font-size: 9.5px;
+  padding: 0 4px;
+  line-height: 1.4;
+}
+.plan-pos-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.plan-pos-chip.pos-shop {
+  color: var(--good);
+  background: rgba(63, 209, 122, 0.13);
+}
+.plan-pos-chip.pos-plan {
+  color: var(--accent, #5ea1ff);
+  background: rgba(94, 161, 255, 0.14);
+}
+.plan-pos-chip.pos-board {
+  color: var(--accent, #5ea1ff);
+  background: rgba(94, 161, 255, 0.12);
+}
+.plan-pos-chip.pos-stash {
+  color: var(--warn);
+  background: rgba(244, 164, 66, 0.14);
+}
+.card.plan-linked-highlight,
+.slot-item.plan-linked-highlight,
+.slot-cell.plan-linked-highlight {
+  outline: 1.5px solid var(--good);
+  outline-offset: -1px;
+  box-shadow: 0 0 0 2px rgba(63, 209, 122, 0.2);
+}
+.card.plan-linked-pulse,
+.slot-item.plan-linked-pulse,
+.slot-cell.plan-linked-pulse {
+  outline-color: var(--accent, #5ea1ff);
+  box-shadow: 0 0 0 3px rgba(94, 161, 255, 0.28);
+}
