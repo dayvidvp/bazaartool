@@ -13,6 +13,11 @@ Het beste bord (HOME-196) verschijnt als strook onder de bordrij, op hetzelfde
 raster: elk vak staat recht onder de plek waar dat item hoort. Alle
 verplaatsingen krijgen een stapnummer en komen in ``marks["moves"]`` (HOME-233);
 de renderer tekent daar pijlen voor.
+
+Alleen echte verplaatsingen krijgen een kader en een stapnummer (HOME-239):
+items die enkel opschuiven omdat er iets tussen of voor wordt gezet of
+weggehaald, houden hun relatieve volgorde (LIS) en schuiven in het spel vanzelf
+mee.
 """
 
 from __future__ import annotations
@@ -68,6 +73,39 @@ def _line(key: str, rec: dict[str, Any]) -> dict[str, str]:
     return {"text": text, "tone": _tone(rec)}
 
 
+def _lis_keep(entries: list[dict[str, Any]]) -> set[Any]:
+    """Instance-ids van de langste stijgende deelrij van huidige sockets.
+
+    ``entries`` staat in doelvolgorde (op ``slot_start``). Bij gelijke lengte
+    wint de deelrij met de meeste items die al exact op hun doelsocket staan.
+    """
+    n = len(entries)
+    if not n:
+        return set()
+    on_target = [
+        1 if e["current"]["socket"] == e["socket"] else 0 for e in entries
+    ]
+    # dp[i] = (lengte, aantal al op doel, voorganger)
+    dp: list[list[int]] = [[1, on_target[i], -1] for i in range(n)]
+    for i in range(n):
+        for j in range(i):
+            if entries[j]["current"]["socket"] < entries[i]["current"]["socket"]:
+                cand_len = dp[j][0] + 1
+                cand_on = dp[j][1] + on_target[i]
+                if (cand_len, cand_on) > (dp[i][0], dp[i][1]):
+                    dp[i] = [cand_len, cand_on, j]
+    best = 0
+    for i in range(1, n):
+        if (dp[i][0], dp[i][1]) > (dp[best][0], dp[best][1]):
+            best = i
+    keep: set[Any] = set()
+    i = best
+    while i != -1:
+        keep.add(entries[i]["target"].get("instance_id"))
+        i = dp[i][2]
+    return keep
+
+
 def _board_plan(
     state: dict[str, Any], opt: dict[str, Any]
 ) -> tuple[dict | None, list[dict[str, Any]], list[dict[str, Any]]]:
@@ -76,6 +114,8 @@ def _board_plan(
     Stapvolgorde: eerst bord-items naar de stash (maakt plek vrij), dan items uit
     de stash, dan bordverschuivingen van links naar rechts op doelsocket. Kaders,
     moves en plan-items van dezelfde verplaatsing delen hetzelfde stapnummer.
+    Items die hun relatieve volgorde houden (LIS) schuiven vanzelf mee en krijgen
+    alleen de notitie "schuift mee" in de planstrook (HOME-239).
     """
     target = opt.get("recommended_board") or []
     if not target or (opt.get("score_delta") or 0) <= 0 or state.get("phase") in _NO_PLAN_PHASES:
@@ -106,16 +146,35 @@ def _board_plan(
         key=lambda o: (o.get("socket", 0), str(o.get("instance_id"))),
     )
     from_stash: list[dict[str, Any]] = []
-    shifting: list[dict[str, Any]] = []
+    board_entries: list[dict[str, Any]] = []
     for t in target:
         iid = t.get("instance_id")
         current = board.get(iid)
         absolute = offset + t["slot_start"]
         if current is None:
             from_stash.append({"target": t, "socket": absolute})
-        elif current["socket"] != absolute:
-            shifting.append({"target": t, "socket": absolute, "current": current})
+        else:
+            board_entries.append({"target": t, "socket": absolute, "current": current})
     from_stash.sort(key=lambda e: (e["socket"], str(e["target"].get("instance_id"))))
+
+    # Bord-items in doelvolgorde: de LIS houdt zijn relatieve volgorde en schuift
+    # in het spel vanzelf mee; alleen items daarbuiten zijn echte verplaatsingen.
+    board_entries.sort(
+        key=lambda e: (e["target"]["slot_start"], str(e["target"].get("instance_id")))
+    )
+    keep_ids = _lis_keep(board_entries)
+    shifting = [
+        e for e in board_entries if e["target"].get("instance_id") not in keep_ids
+    ]
+    shifts_along = [
+        e for e in board_entries
+        if e["target"].get("instance_id") in keep_ids
+        and e["current"]["socket"] != e["socket"]
+    ]
+    # Fallback (HOME-239): volgorde behouden, niets erbij of eraf, maar toch
+    # niet op de doelsocket (bv. gaten dichtschuiven) -> toon de verschuivingen.
+    if not to_stash and not from_stash and not shifting and shifts_along:
+        shifting = list(shifts_along)
     shifting.sort(key=lambda e: (e["socket"], str(e["target"].get("instance_id"))))
 
     moves: list[dict[str, Any]] = []
@@ -176,7 +235,10 @@ def _board_plan(
         current = board.get(iid)
         absolute = offset + t["slot_start"]
         if iid not in steps:
-            tone, note = "skip", tr("marks.stays")
+            if current is not None and current["socket"] != absolute:
+                tone, note = "skip", tr("marks.shifts")
+            else:
+                tone, note = "skip", tr("marks.stays")
         elif current is None:
             tone, note = "stash", tr("marks.move", src="S", dst=absolute - offset + 1)
         else:

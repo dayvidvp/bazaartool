@@ -76,14 +76,14 @@ class TestBestChoice(unittest.TestCase):
         self.assertEqual(marks["plan"]["title"], "BESTE BORD +4.5")
         self.assertEqual(
             [item["text"] for item in marks["plan"]["items"]],
-            ["a\nblijft", "new\nS>2", "b\n2>3"],
+            ["a\nblijft", "new\nS>2", "b\nschuift mee"],
         )
         self.assertEqual(
-            [i.get("step") for i in marks["plan"]["items"]], [None, 2, 3]
+            [i.get("step") for i in marks["plan"]["items"]], [None, 2, None]
         )
         self.assertEqual(
             [(f["socket"], f["text"], f["tone"], f["step"]) for f in marks["frames"]],
-            [(2, "3>S", "stash", 1), (1, "2>3", "best", 3)],
+            [(2, "3>S", "stash", 1)],
         )
         self.assertEqual(
             marks["moves"],
@@ -94,9 +94,6 @@ class TestBestChoice(unittest.TestCase):
                 {"step": 2, "title": "new", "tone": "stash",
                  "from": {"row": "stash"},
                  "to": {"row": "board", "socket": 1, "slots": 1, "grid": 10}},
-                {"step": 3, "title": "b", "tone": "best",
-                 "from": {"row": "board", "socket": 1, "slots": 1, "grid": 10},
-                 "to": {"row": "board", "socket": 2, "slots": 1, "grid": 10}},
             ],
         )
 
@@ -146,12 +143,12 @@ class TestBestChoice(unittest.TestCase):
         self.assertEqual([i["socket"] for i in items], [3, 4, 5])
         self.assertEqual({i["grid"] for i in items}, {10})
         self.assertEqual(
-            [i["text"] for i in items], ["a\nblijft", "new\nS>2", "b\n2>3"]
+            [i["text"] for i in items], ["a\nblijft", "new\nS>2", "b\nschuift mee"]
         )
-        self.assertEqual([i.get("step") for i in items], [None, 2, 3])
+        self.assertEqual([i.get("step") for i in items], [None, 2, None])
         self.assertEqual(
             [(f["socket"], f["grid"], f["text"], f["step"]) for f in marks["frames"]],
-            [(5, 10, "3>S", 1), (4, 10, "2>3", 3)],
+            [(5, 10, "3>S", 1)],
         )
         self.assertEqual(
             [(m["step"], m["title"], m["from"], m["to"]) for m in marks["moves"]],
@@ -160,8 +157,6 @@ class TestBestChoice(unittest.TestCase):
                  {"row": "stash"}),
                 (2, "new", {"row": "stash"},
                  {"row": "board", "socket": 4, "slots": 1, "grid": 10}),
-                (3, "b", {"row": "board", "socket": 4, "slots": 1, "grid": 10},
-                 {"row": "board", "socket": 5, "slots": 1, "grid": 10}),
             ],
         )
         # Klopt het bord al, dan verdwijnt de strook.
@@ -180,18 +175,16 @@ class TestBestChoice(unittest.TestCase):
             {"instance_id": "b", "slot_start": 0, "slots": 1, "title": "b"},
         ]}
         marks = best_marks(state, {"optimization": opt})
-        # Stap 1 = b naar plek 1, stap 2 = a naar plek 2 (links -> rechts op doelsocket).
+        # Echte wissel: alleen a verplaatst (1>2); b schuift vanzelf mee.
         self.assertEqual(
             [(f["socket"], f["text"], f["tone"], f["step"]) for f in marks["frames"]],
-            [(1, "2>1", "best", 1), (0, "1>2", "best", 2)],
+            [(0, "1>2", "best", 1)],
         )
-        self.assertEqual([i.get("step") for i in marks["plan"]["items"]], [2, 1])
+        self.assertEqual([i.get("step") for i in marks["plan"]["items"]], [1, None])
         self.assertEqual(
             [(m["step"], m["title"], m["from"], m["to"]) for m in marks["moves"]],
             [
-                (1, "b", {"row": "board", "socket": 1, "slots": 1, "grid": 10},
-                 {"row": "board", "socket": 0, "slots": 1, "grid": 10}),
-                (2, "a", {"row": "board", "socket": 0, "slots": 1, "grid": 10},
+                (1, "a", {"row": "board", "socket": 0, "slots": 1, "grid": 10},
                  {"row": "board", "socket": 1, "slots": 1, "grid": 10}),
             ],
         )
@@ -200,11 +193,11 @@ class TestBestChoice(unittest.TestCase):
         self.assertEqual(marks_en["plan"]["title"], "BEST BOARD +1")
         self.assertEqual(
             [(f["socket"], f["text"]) for f in marks_en["frames"]],
-            [(1, "2>1"), (0, "1>2")],
+            [(0, "1>2")],
         )
         self.assertEqual(
             [i["text"] for i in marks_en["plan"]["items"]],
-            ["a\n1>2", "b\n2>1"],
+            ["a\n1>2", "b\nshifts along"],
         )
 
     def test_stash_item_gets_move_without_board_frame(self) -> None:
@@ -275,16 +268,17 @@ class TestBestChoice(unittest.TestCase):
         marks = best_marks(state, {"optimization": opt})
         self.assertEqual(
             [(f["socket"], f["text"], f["step"]) for f in marks["frames"]],
-            [(4, "3>1", 1), (2, "1>2", 2), (3, "2>3", 3)],
+            [(4, "3>1", 1)],
         )
         self.assertEqual(
             [i["text"] for i in marks["plan"]["items"]],
-            ["c\n3>1", "a\n1>2", "b\n2>3"],
+            ["c\n3>1", "a\nschuift mee", "b\nschuift mee"],
         )
+        self.assertEqual([i.get("step") for i in marks["plan"]["items"]], [1, None, None])
         self.assertEqual(
             [(m["step"], m["title"], m["from"]["socket"], m["to"]["socket"])
              for m in marks["moves"]],
-            [(1, "c", 4, 2), (2, "a", 2, 3), (3, "b", 3, 4)],
+            [(1, "c", 4, 2)],
         )
         grids = {m["from"]["grid"] for m in marks["moves"]} | {
             m["to"]["grid"] for m in marks["moves"]
@@ -309,33 +303,147 @@ class TestBestChoice(unittest.TestCase):
         ]}
         marks = best_marks(state, {"optimization": opt})
         # Stappen: old(2), x(3) -> stash; n2(plek 3), n1(plek 5) uit stash;
-        # daarna y(plek 2) en b(plek 4) van links naar rechts op doelsocket.
+        # daarna de echte bordverplaatsing b(plek 2 -> 4); y schuift mee.
         self.assertEqual(
             [(m["step"], m["title"], m["from"]["row"], m["to"]["row"])
              for m in marks["moves"]],
             [(1, "old", "board", "stash"), (2, "x", "board", "stash"),
              (3, "n2", "stash", "board"), (4, "n1", "stash", "board"),
-             (5, "y", "board", "board"), (6, "b", "board", "board")],
+             (5, "b", "board", "board")],
         )
         # Zelfde stapnummer op kader, move en plan-item.
         self.assertEqual(
             [(f["socket"], f["text"], f["step"]) for f in marks["frames"]],
             [(2, "3>S", 1), (3, "4>S", 2),
-             (4, "5>2", 5), (1, "2>4", 6)],
+             (1, "2>4", 5)],
         )
         self.assertEqual(
             [(i["text"].split("\n")[0], i.get("step")) for i in marks["plan"]["items"]],
-            [("a", None), ("y", 5), ("n2", 3), ("b", 6), ("n1", 4)],
+            [("a", None), ("y", None), ("n2", 3), ("b", 5), ("n1", 4)],
         )
-        self.assertEqual(marks["moves"][4]["from"]["socket"], 4)
-        self.assertEqual(marks["moves"][4]["to"]["socket"], 1)
-        self.assertEqual(marks["moves"][5]["from"]["socket"], 1)
-        self.assertEqual(marks["moves"][5]["to"]["socket"], 3)
+        plan_texts = {i["text"].split("\n")[0]: i["text"].split("\n")[1]
+                      for i in marks["plan"]["items"]}
+        self.assertEqual(plan_texts["y"], "schuift mee")
+        self.assertEqual(marks["moves"][4]["from"]["socket"], 1)
+        self.assertEqual(marks["moves"][4]["to"]["socket"], 3)
         set_language("en")
         marks_en = best_marks(state, {"optimization": opt})
         self.assertEqual(
             [f["text"] for f in marks_en["frames"]],
-            ["3>S", "4>S", "5>2", "2>4"],
+            ["3>S", "4>S", "2>4"],
+        )
+
+    def test_stash_insert_marks_only_new_item_and_others_shift_along(self) -> None:
+        def owned(iid: str, socket: int) -> dict:
+            return {"instance_id": iid, "socket": socket, "slots": 1, "title": iid}
+
+        state = {
+            "board": [owned("a", 0), owned("b", 1), owned("c", 2),
+                      owned("d", 3), owned("e", 4), owned("f", 5)],
+            "stash": [owned("new", 0)],
+        }
+        opt = {"score_delta": 2, "recommended_board": [
+            {"instance_id": "a", "slot_start": 0, "slots": 1, "title": "a"},
+            {"instance_id": "b", "slot_start": 1, "slots": 1, "title": "b"},
+            {"instance_id": "new", "slot_start": 2, "slots": 1, "title": "new"},
+            {"instance_id": "c", "slot_start": 3, "slots": 1, "title": "c"},
+            {"instance_id": "d", "slot_start": 4, "slots": 1, "title": "d"},
+            {"instance_id": "e", "slot_start": 5, "slots": 1, "title": "e"},
+            {"instance_id": "f", "slot_start": 6, "slots": 1, "title": "f"},
+        ]}
+        marks = best_marks(state, {"optimization": opt})
+        # Alleen het nieuwe item krijgt een stap en een move; c..f schuiven mee.
+        self.assertEqual(marks["frames"], [])
+        self.assertEqual(
+            [(m["step"], m["title"], m["from"]["row"], m["to"]["socket"])
+             for m in marks["moves"]],
+            [(1, "new", "stash", 2)],
+        )
+        self.assertEqual(
+            [(i["text"], i.get("step"), i["tone"]) for i in marks["plan"]["items"]],
+            [
+                ("a\nblijft", None, "skip"),
+                ("b\nblijft", None, "skip"),
+                ("new\nS>3", 1, "stash"),
+                ("c\nschuift mee", None, "skip"),
+                ("d\nschuift mee", None, "skip"),
+                ("e\nschuift mee", None, "skip"),
+                ("f\nschuift mee", None, "skip"),
+            ],
+        )
+        set_language("en")
+        marks_en = best_marks(state, {"optimization": opt})
+        self.assertIn("c\nshifts along", [i["text"] for i in marks_en["plan"]["items"]])
+        self.assertEqual(
+            [i["text"] for i in marks_en["plan"]["items"] if "\n" in i["text"]][:3],
+            ["a\nstays", "b\nstays", "new\nS>3"],
+        )
+
+    def test_item_to_stash_shifts_rest_left_without_frames(self) -> None:
+        def owned(iid: str, socket: int) -> dict:
+            return {"instance_id": iid, "socket": socket, "slots": 1, "title": iid}
+
+        state = {"board": [owned("a", 0), owned("b", 1), owned("c", 2)]}
+        opt = {"score_delta": 1, "recommended_board": [
+            {"instance_id": "b", "slot_start": 0, "slots": 1, "title": "b"},
+            {"instance_id": "c", "slot_start": 1, "slots": 1, "title": "c"},
+        ]}
+        marks = best_marks(state, {"optimization": opt})
+        self.assertEqual(
+            [(f["socket"], f["text"], f["tone"], f["step"]) for f in marks["frames"]],
+            [(0, "1>S", "stash", 1)],
+        )
+        self.assertEqual(
+            [m["title"] for m in marks["moves"]], ["a"]
+        )
+        self.assertEqual(
+            [i["text"] for i in marks["plan"]["items"]],
+            ["b\nschuift mee", "c\nschuift mee"],
+        )
+
+    def test_fallback_shows_shifts_when_gap_closes(self) -> None:
+        def owned(iid: str, socket: int) -> dict:
+            return {"instance_id": iid, "socket": socket, "slots": 1, "title": iid}
+
+        state = {"board": [owned("a", 0), owned("b", 2)]}
+        opt = {"score_delta": 1, "recommended_board": [
+            {"instance_id": "a", "slot_start": 0, "slots": 1, "title": "a"},
+            {"instance_id": "b", "slot_start": 1, "slots": 1, "title": "b"},
+        ]}
+        marks = best_marks(state, {"optimization": opt})
+        self.assertEqual(
+            [(f["socket"], f["text"], f["tone"], f["step"]) for f in marks["frames"]],
+            [(2, "3>2", "best", 1)],
+        )
+        self.assertEqual(
+            [(i["text"], i.get("step")) for i in marks["plan"]["items"]],
+            [("a\nblijft", None), ("b\n3>2", 1)],
+        )
+        self.assertEqual(
+            [(m["step"], m["title"], m["from"]["socket"], m["to"]["socket"])
+             for m in marks["moves"]],
+            [(1, "b", 2, 1)],
+        )
+
+    def test_lis_tie_prefers_items_already_on_target_socket(self) -> None:
+        def owned(iid: str, socket: int) -> dict:
+            return {"instance_id": iid, "socket": socket, "slots": 1, "title": iid}
+
+        state = {"board": [owned("a", 2), owned("b", 1), owned("c", 3)]}
+        opt = {"score_delta": 1, "recommended_board": [
+            {"instance_id": "a", "slot_start": 0, "slots": 1, "title": "a"},
+            {"instance_id": "b", "slot_start": 1, "slots": 1, "title": "b"},
+            {"instance_id": "c", "slot_start": 2, "slots": 1, "title": "c"},
+        ]}
+        marks = best_marks(state, {"optimization": opt})
+        # LIS-lengte 2: [a,c] of [b,c]; b staat al op zijn doelsocket, dus die wint.
+        self.assertEqual(
+            [(f["socket"], f["text"], f["step"]) for f in marks["frames"]],
+            [(2, "3>1", 1)],
+        )
+        self.assertEqual(
+            [(i["text"], i.get("step")) for i in marks["plan"]["items"]],
+            [("a\n3>1", 1), ("b\nblijft", None), ("c\nschuift mee", None)],
         )
 
 
