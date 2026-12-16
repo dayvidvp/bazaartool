@@ -1296,6 +1296,15 @@
     if (monoToggle) {
       monoToggle.checked = sys.mono_capture_enabled !== false;
     }
+    const hideCombatToggle = $("hide-combat-result-toggle");
+    if (hideCombatToggle) {
+      const settings = data.settings || {};
+      const hideVal =
+        settings.hide_combat_result !== undefined
+          ? settings.hide_combat_result
+          : sys.hide_combat_result;
+      hideCombatToggle.checked = hideVal !== false;
+    }
     const monoDetail = $("dbg-mono-detail");
     if (monoDetail && sys.mono) {
       const m = sys.mono;
@@ -1337,7 +1346,8 @@
   }
 
   function renderRunDamageBarSvg(history) {
-    if (!history.length) return `<p class="muted">${escapeHtml(t("dash.combat_no_fights"))}</p>`;
+    const visible = (history || []).filter((f) => !f.result_hidden);
+    if (!visible.length) return `<p class="muted">${escapeHtml(t("dash.combat_no_fights"))}</p>`;
     const width = 460;
     const height = 140;
     const padL = 8;
@@ -1346,11 +1356,11 @@
     const padB = 22;
     const plotW = width - padL - padR;
     const plotH = height - padT - padB;
-    const maxDmg = Math.max(10, ...history.map((f) => (f.player_totals || {}).total_damage || 0));
-    const slotW = plotW / history.length;
+    const maxDmg = Math.max(10, ...visible.map((f) => (f.player_totals || {}).total_damage || 0));
+    const slotW = plotW / visible.length;
     const barW = Math.max(10, Math.min(34, slotW * 0.68));
 
-    const bars = history
+    const bars = visible
       .map((f, i) => {
         const dmg = (f.player_totals || {}).total_damage || 0;
         const dps = (f.player_totals || {}).dps || 0;
@@ -1569,17 +1579,22 @@
   function renderCombatLog(data) {
     const combat = data.combat || {};
     const history = combat.history || [];
+    const visibleHistory = history.filter((f) => !f.result_hidden);
     const ms = combat.match_stats || {};
     const kpiGrid = $("combat-kpi-grid");
     const overviewRow = $("combat-overview-row");
     const listEl = $("combat-fights-list");
     if (!kpiGrid || !listEl) return;
 
-    const combatKey = `${combat.version ?? history.length}|${history.length}|${combatFilter}|${window.I18n ? window.I18n.getLanguage() : "nl"}`;
+    const hiddenSig = history
+      .filter((f) => f.result_hidden)
+      .map((f) => f.id || "")
+      .join(",");
+    const combatKey = `${combat.version ?? history.length}|${history.length}|${hiddenSig}|${combatFilter}|${window.I18n ? window.I18n.getLanguage() : "nl"}`;
     if (combatKey === lastCombatLogRenderKey) return;
     lastCombatLogRenderKey = combatKey;
 
-    $("combat-meta-text").textContent = history.length
+    $("combat-meta-text").textContent = visibleHistory.length
       ? t("dash.combat_meta_summary", {
           fights: ms.fights || 0,
           wins: ms.wins || 0,
@@ -1598,7 +1613,12 @@
       return;
     }
 
-    kpiGrid.innerHTML = `
+    if (!visibleHistory.length) {
+      kpiGrid.innerHTML = "";
+      overviewRow.hidden = true;
+      overviewRow.innerHTML = "";
+    } else {
+      kpiGrid.innerHTML = `
       <div class="combat-kpi-card" style="--kpi-accent:#4cc38a">
         <div class="combat-kpi-lbl">${escapeHtml(t("dash.kpi_winrate"))}</div>
         <div class="combat-kpi-val">${ms.win_rate_pct || 0}%</div>
@@ -1631,13 +1651,13 @@
       </div>
     `;
 
-    const totMix = (ms.damage || 0) + (ms.burn || 0) + (ms.poison || 0) + (ms.sandstorm || 0);
-    const pctMix = (v) => (totMix > 0 ? ((100 * (v || 0)) / totMix).toFixed(1) : "0.0");
-    const topCards = (ms.top_cards || []).slice(0, 5);
-    const maxTop = Math.max(1, ...topCards.map((c) => c.impact || 0));
+      const totMix = (ms.damage || 0) + (ms.burn || 0) + (ms.poison || 0) + (ms.sandstorm || 0);
+      const pctMix = (v) => (totMix > 0 ? ((100 * (v || 0)) / totMix).toFixed(1) : "0.0");
+      const topCards = (ms.top_cards || []).slice(0, 5);
+      const maxTop = Math.max(1, ...topCards.map((c) => c.impact || 0));
 
-    overviewRow.hidden = false;
-    overviewRow.innerHTML = `
+      overviewRow.hidden = false;
+      overviewRow.innerHTML = `
       <div class="subpanel">
         <h3>${escapeHtml(t("dash.run_dmg_dist"))}</h3>
         <div class="dmg-mix-bar">
@@ -1652,7 +1672,7 @@
           <span><span class="legend-dot" style="background:#84cc16"></span>Poison ${fmtNum(ms.poison)} (${pctMix(ms.poison)}%)</span>
           ${ms.sandstorm > 0 ? `<span><span class="legend-dot" style="background:#eab308"></span>Sandstorm ${fmtNum(ms.sandstorm)}</span>` : ""}
         </div>
-        <div class="combat-chart-wrap">${renderRunDamageBarSvg(history)}</div>
+        <div class="combat-chart-wrap">${renderRunDamageBarSvg(visibleHistory)}</div>
       </div>
       <div class="subpanel">
         <h3>${escapeHtml(t("dash.run_mvp_cards"))}</h3>
@@ -1692,8 +1712,9 @@
         </div>
       </div>
     `;
+    }
 
-    const latestFight = history[history.length - 1];
+    const latestFight = visibleHistory[visibleHistory.length - 1];
     if (latestFight && latestFight.id && latestFight.id !== autoOpenedLatestFightId) {
       autoOpenedLatestFightId = latestFight.id;
       openFightIds.add(latestFight.id);
@@ -1705,8 +1726,8 @@
       .filter((f) => {
         if (combatFilter === "PVP") return f.combat_type === "PVP";
         if (combatFilter === "PVE") return f.combat_type === "PVE";
-        if (combatFilter === "won") return Boolean(f.won);
-        if (combatFilter === "lost") return !f.won;
+        if (combatFilter === "won") return !f.result_hidden && Boolean(f.won);
+        if (combatFilter === "lost") return !f.result_hidden && !f.won;
         return true;
       });
 
@@ -1717,6 +1738,13 @@
 
     listEl.innerHTML = filtered
       .map((f) => {
+        const oppName = f.opponent_name || f.opponent || t("common.opponent");
+        if (f.result_hidden) {
+          return `<div class="fight-item fight-item-hidden" data-fight-id="${escapeHtml(f.id || "")}">
+            <div class="fight-title">${escapeHtml(t("dash.combat_in_progress"))} · ${escapeHtml(t("common.day", { day: f.day || 1 }))}${f.hour ? ` · ${escapeHtml(t("common.hour_short", { hour: f.hour }))}` : ""} — ${escapeHtml(oppName)}</div>
+            <div class="fight-meta">${escapeHtml(f.combat_type || "PVE")} · ${escapeHtml(t("dash.combat_in_progress_hint"))}</div>
+          </div>`;
+        }
         const p = f.player_totals || {};
         const o = f.opponent_totals || {};
         const isOpen = openFightIds.has(f.id);
@@ -1755,7 +1783,6 @@
             .join("");
         };
 
-        const oppName = f.opponent_name || t("common.opponent");
         return `<details class="fight-item ${f.won ? "won" : "lost"}" data-fight-id="${escapeHtml(f.id)}" ${isOpen ? "open" : ""}>
           <summary>
             <div class="fight-summary-left">
@@ -1990,6 +2017,17 @@
   if (monoToggleEl) {
     monoToggleEl.addEventListener("change", async (e) => {
       const data = await api("/api/settings/mono-capture", {
+        method: "POST",
+        body: JSON.stringify({ enabled: Boolean(e.target.checked) }),
+      });
+      renderAll(data);
+    });
+  }
+
+  const hideCombatToggleEl = $("hide-combat-result-toggle");
+  if (hideCombatToggleEl) {
+    hideCombatToggleEl.addEventListener("change", async (e) => {
+      const data = await api("/api/settings/hide-combat-result", {
         method: "POST",
         body: JSON.stringify({ enabled: Boolean(e.target.checked) }),
       });

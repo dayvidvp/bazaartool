@@ -1595,6 +1595,14 @@ details.fight-item.lost {
   border-left-color: var(--bad);
 }
 
+.fight-item.fight-item-hidden {
+  border-radius: 11px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--border);
+  padding: 11px 14px;
+}
+
 details.fight-item > summary {
   list-style: none;
   display: flex;
