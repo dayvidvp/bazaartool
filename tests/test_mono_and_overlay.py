@@ -2004,6 +2004,29 @@ class TestMonoAndOverlay(unittest.TestCase):
                     self.assertEqual(payload2["language"], "en")
                     self.assertEqual(payload2["system"]["language"], "en")
 
+    def test_40b_enchant_pedestal_advice(self) -> None:
+        from backend.log_watcher import OwnedItem
+        from backend.optimizer import build_upgrade_advice, parse_enchant_spec
+
+        bayou = next(e for e in self.gamedata.encounters_by_id.values() if e.title == "Murkwood Bayou")
+        spec = parse_enchant_spec(bayou.title, bayou.description)
+        self.assertEqual(spec["enchantment"], "Toxic")
+        self.assertIsNone(parse_enchant_spec("Fate's Fortunes", "Transform all your items and Enchant them"))
+        # elke enchant-pedestal in de data levert een spec op
+        for e in self.gamedata.encounters_by_id.values():
+            if e.card_type == "TCardEncounterPedestal" and "enchant" in e.description.lower():
+                self.assertIsNotNone(parse_enchant_spec(e.title, e.description), e.title)
+
+        cutlass = self.gamedata.get_item_by_title("Cutlass")
+        owned = [OwnedItem("itm_c", cutlass.id, cutlass.title, size=cutlass.size, slots=cutlass.slots, tier="Bronze", socket=0, section="Player")]
+        adv = build_upgrade_advice(
+            "Vanessa", owned, [], self.gamedata,
+            phase="PedestalState",
+            current_encounter={"title": bayou.title, "description": bayou.description, "type": bayou.card_type},
+        )
+        self.assertTrue(adv["active"])
+        self.assertEqual(adv["mode"], "enchant")
+
     def test_40_mandala_transform_advice(self) -> None:
         from backend.log_watcher import OwnedItem
         from backend.optimizer import (

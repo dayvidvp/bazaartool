@@ -616,10 +616,11 @@
     const renderUpgradeSectionHtml = () => {
       if (!upgAdvice.active) return "";
       const isTransform = upgAdvice.mode === "transform";
-      const actionWord = isTransform ? "transform" : "upgrade";
+      const isEnchant = upgAdvice.mode === "enchant";
+      const actionWord = isTransform ? "transform" : isEnchant ? "enchant" : "upgrade";
       const headLabel = upgAdvice.label || t("dash.upgrade_default_label");
       const trigTitle = upgAdvice.trigger_title ? `${escapeHtml(upgAdvice.trigger_title)} · ` : "";
-      let sec = `<div class="section-sep">${escapeHtml(isTransform ? t("dash.section_transform") : t("dash.section_upgrade"))}: ${trigTitle}${escapeHtml(headLabel)}</div>`;
+      let sec = `<div class="section-sep">${escapeHtml(isTransform ? t("dash.section_transform") : isEnchant ? t("dash.section_enchant") : t("dash.section_upgrade"))}: ${trigTitle}${escapeHtml(headLabel)}</div>`;
       if (upgAdvice.is_leftmost) {
         sec += `<div class="upgrade-tip-banner">${escapeHtml(t("ov.upgrade_leftmost_tip"))}</div>`;
       }
@@ -642,7 +643,7 @@
                 <img class="card-art slots-${u.slots || 1}" src="/api/icons/${encodeURIComponent(u.template_id)}?v=3" alt="">
                 <div class="card-title-wrap">
                   <div class="card-title">#${u.rank} ${escapeHtml(u.title)}</div>
-                  <div class="card-meta"><span class="upgrade-tier-badge">${isTransform ? `🔀 ${escapeHtml(u.current_tier)}` : `${escapeHtml(u.current_tier)} → ${escapeHtml(u.next_tier)}`}</span>${escapeHtml(locLbl)}</div>
+                  <div class="card-meta"><span class="upgrade-tier-badge">${isEnchant ? `✨ ${escapeHtml(u.new_enchantment || "")}` : isTransform ? `🔀 ${escapeHtml(u.current_tier)}` : `${escapeHtml(u.current_tier)} → ${escapeHtml(u.next_tier)}`}</span>${escapeHtml(locLbl)}</div>
                 </div>
               </div>
               <span class="verdict-pill ${verdictClass(u.verdict)}">${escapeHtml(u.verdict)}</span>
@@ -676,7 +677,9 @@
           const icon = e.is_skill_vendor ? "✨" : e.is_shop ? "🛒" : e.is_upgrade_or_enchant ? "⚒️" : "🎭";
           const bu = e.best_upgrade;
           const upgHint = bu
-            ? bu.mode === "transform"
+            ? bu.mode === "enchant"
+              ? `<div class="enc-upgrade-hint">${t("ov.enchant_tip_html", { title: escapeHtml(bu.title), enchantment: escapeHtml(bu.new_enchantment || "") })}</div>`
+              : bu.mode === "transform"
               ? `<div class="enc-upgrade-hint">${t("ov.transform_tip_html", { title: escapeHtml(bu.title), tier: escapeHtml(bu.current_tier) })}</div>`
               : `<div class="enc-upgrade-hint">${t("ov.upgrade_tip_html", { title: escapeHtml(bu.title), from: escapeHtml(bu.current_tier), to: escapeHtml(bu.next_tier) })}</div>`
             : "";

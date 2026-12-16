@@ -586,10 +586,11 @@
     const renderUpgradeSectionHtml = () => {
       if (!upgAdvice.active) return "";
       const isTransform = upgAdvice.mode === "transform";
-      const actionWord = isTransform ? "transform" : "upgrade";
+      const isEnchant = upgAdvice.mode === "enchant";
+      const actionWord = isTransform ? "transform" : isEnchant ? "enchant" : "upgrade";
       const headLabel = upgAdvice.label || t("dash.upgrade_default_label");
       const trigTitle = upgAdvice.trigger_title ? `${escapeHtml(upgAdvice.trigger_title)} · ` : "";
-      let sec = `<div class="choice-section-title">${escapeHtml(isTransform ? t("dash.section_transform") : t("dash.section_upgrade"))}: ${trigTitle}${escapeHtml(headLabel)}</div>`;
+      let sec = `<div class="choice-section-title">${escapeHtml(isTransform ? t("dash.section_transform") : isEnchant ? t("dash.section_enchant") : t("dash.section_upgrade"))}: ${trigTitle}${escapeHtml(headLabel)}</div>`;
       if (upgAdvice.is_leftmost) {
         sec += `<div class="upgrade-banner">${t("dash.upgrade_leftmost_html", { action: actionWord })}</div>`;
       }
@@ -613,7 +614,7 @@
                 <div class="offer-title-row">
                   <div class="offer-title">#${u.rank} ${escapeHtml(u.title)}</div>
                   <div class="offer-badges">
-                    <span class="upgrade-tier-chip">${isTransform ? `🔀 ${escapeHtml(u.current_tier)}` : `${escapeHtml(u.current_tier)} → ${escapeHtml(u.next_tier)}`}</span>
+                    <span class="upgrade-tier-chip">${isEnchant ? `✨ ${escapeHtml(u.new_enchantment || "")}` : isTransform ? `🔀 ${escapeHtml(u.current_tier)}` : `${escapeHtml(u.current_tier)} → ${escapeHtml(u.next_tier)}`}</span>
                     <span class="tag-chip">${escapeHtml(locLbl)}</span>
                     <span class="tag-chip">${escapeHtml(u.size)}</span>
                   </div>
@@ -628,7 +629,7 @@
             ${diffs ? `<div class="upgrade-diff-row">${diffs}</div>` : ""}
             <ul class="offer-reasons">${reasons}</ul>
             ${
-              st.mono_active || isTransform
+              st.mono_active || isTransform || isEnchant
                 ? ""
                 : `<div class="offer-actions">
                     <button type="button" class="btn btn-primary btn-sm" data-upgrade-owned="${escapeHtml(u.instance_id)}" data-upgrade-tier="${escapeHtml(u.next_tier)}">${escapeHtml(t("dash.btn_upgrade_to", { tier: u.next_tier }))}</button>
@@ -664,7 +665,9 @@
                   : (e.card_type === "TCardEncounterStep" ? t("kind.event_choice") : t("kind.event")));
           const bu = e.best_upgrade;
           const upgChip = bu
-            ? bu.mode === "transform"
+            ? bu.mode === "enchant"
+              ? `<div class="upgrade-diff-row"><span class="upgrade-tier-chip">${escapeHtml(t("dash.best_enchant_target", { title: bu.title, enchantment: bu.new_enchantment || "" }))}</span></div>`
+              : bu.mode === "transform"
               ? `<div class="upgrade-diff-row"><span class="upgrade-tier-chip">${escapeHtml(t("dash.best_transform_target", { title: bu.title, tier: bu.current_tier }))}</span></div>`
               : `<div class="upgrade-diff-row"><span class="upgrade-tier-chip">${escapeHtml(t("dash.best_upgrade_target", { title: bu.title, from: bu.current_tier, to: bu.next_tier }))}</span></div>`
             : "";
