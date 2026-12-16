@@ -62,6 +62,21 @@ _NON_CHOICE_STATES = {
     "EndRunDefeatState",
     "EndRunVictoryState",
 }
+_COMBAT_PHASES = frozenset({"CombatState", "PVPCombatState"})
+_COMBAT_ENDED_PHASES = frozenset(
+    {
+        "ChoiceState",
+        "EncounterState",
+        "LevelUpState",
+        "LootState",
+        "PedestalState",
+        "ReplayState",
+        "EndRunDefeatState",
+        "EndRunVictoryState",
+    }
+)
+# Marge na de gesimuleerde gevechtsduur voordat de tijd-fallback onthult (HOME-250).
+COMBAT_REVEAL_MARGIN_S = 3.0
 
 
 @dataclass
@@ -124,8 +139,18 @@ def min_slots_for_socket_span(socket_start: int, item_slots: int = 1) -> int:
 
 
 class RunState:
-    def __init__(self, gamedata: GameData) -> None:
+    def __init__(
+        self,
+        gamedata: GameData,
+        *,
+        hide_combat_result: bool = True,
+        now: Callable[[], float] | None = None,
+    ) -> None:
         self.gamedata = gamedata
+        # Instelling "Uitslag verbergen tot het gevecht afgelopen is" (HOME-250).
+        self.hide_combat_result = bool(hide_combat_result)
+        self._now: Callable[[], float] = now or time.monotonic
+        self._pending_held_snapshot: dict[str, Any] = {}
         self.source: str = "live"
         self.log_active: bool = False
         self.mono_active: bool = False
@@ -172,8 +197,12 @@ class RunState:
         self.combat_history: list[dict[str, Any]] = []
         self._seen_combat_ids: set[str] = set()
         self._combat_version: int = 0
-        self._combat_summary_cache: tuple[int, dict[str, Any]] | None = None
+        self._combat_summary_cache: tuple[Any, dict[str, Any]] | None = None
         self._manual_seq: int = 0
+
+    def monotonic_now(self) -> float:
+        """Injecteerbare monotone klok (tests hoeven niet te slapen)."""
+        return self._now()
 
     def effective_max_slots(self) -> int:
         if self.manual_max_slots in (4, 6, 8, 10):
@@ -238,6 +267,7 @@ class RunState:
         self.recent_events.clear()
         self.combat_history.clear()
         self._seen_combat_ids.clear()
+        self._pending_held_snapshot.clear()
         self._combat_version += 1
         self._combat_summary_cache = None
 
@@ -356,6 +386,10 @@ class RunState:
                 self.offered_items.clear()
                 self.offered_skills.clear()
                 self.offered_encounters.clear()
+
+        # Faseovergang kan een verborgen gevecht onthullen (HOME-250).
+        if self.refresh_combat_visibility():
+            changed = True
 
         m_purch = RE_CARD_PURCHASED.search(line)
         if m_purch:
@@ -1006,14 +1040,29 @@ class RunState:
                 self.hour = int(run_info["hour"])
             except (TypeError, ValueError):
                 pass
+        # Faseovergang kan een verborgen gevecht direct onthullen (HOME-250).
+        self.refresh_combat_visibility()
+        # Zolang er een gevecht verborgen is, mogen deze velden de uitslag niet
+        # verraden. De nieuwste snapshotwaarden blijven pending tot de onthulling.
+        # Andere snapshotvelden (health_max, level, gold, bord) coderen de uitslag
+        # niet; offers/encounter zijn tijdens CombatState al leeggemaakt en de fase
+        # zelf onthult pas bij de overgang.
+        holding_combat = self._has_hidden_fights()
+
+        def _set_or_hold(field: str, value: int) -> None:
+            if holding_combat:
+                self._pending_held_snapshot[field] = value
+            else:
+                setattr(self, field, value)
+
         if run_info.get("victories") is not None:
             try:
-                self.victories = int(run_info["victories"])
+                _set_or_hold("victories", int(run_info["victories"]))
             except (TypeError, ValueError):
                 pass
         if run_info.get("defeats") is not None:
             try:
-                self.defeats = int(run_info["defeats"])
+                _set_or_hold("defeats", int(run_info["defeats"]))
             except (TypeError, ValueError):
                 pass
 
@@ -1029,7 +1078,7 @@ class RunState:
                 pass
         if player_info.get("Health") is not None:
             try:
-                self.health = int(player_info["Health"])
+                _set_or_hold("health", int(player_info["Health"]))
             except (TypeError, ValueError):
                 pass
         if player_info.get("HealthMax") is not None:
@@ -1039,7 +1088,7 @@ class RunState:
                 pass
         if player_info.get("Prestige") is not None:
             try:
-                self.prestige = int(player_info["Prestige"])
+                _set_or_hold("prestige", int(player_info["Prestige"]))
             except (TypeError, ValueError):
                 pass
 
@@ -1647,6 +1696,7 @@ class RunState:
         winner = str(raw.get("winner") or "")
         won = winner == "Player"
         fight_index = len(self.combat_history) + 1
+        captured_at = self._now()
         fight = {
             "id": dedupe_id,
             "index": fight_index,
@@ -1669,35 +1719,173 @@ class RunState:
             "player_cards": player_cards,
             "opponent_cards": opponent_cards,
             "timeline": list(raw.get("timeline") or []),
+            # HOME-250: monotone capturetijd voor de tijd-fallback; interne velden
+            # worden niet in de publieke payload gezet.
+            "captured_at": captured_at,
+            "_id_from_message": bool(msg_id),
+            "_revealed": False,
+            "_event_emitted": False,
         }
         self.combat_history.append(fight)
         if len(self.combat_history) > 50:
             self.combat_history = self.combat_history[-50:]
 
-        res_lbl = tr("word.win") if won else tr("word.loss")
-        self.add_event(
-            tr(
-                "event.combat",
-                day=day,
-                opponent=opp_name,
-                result=res_lbl,
-                damage=p_totals["total_damage"],
-                dps=p_totals["dps"],
-            )
-        )
+        if not self._should_hide_fight(fight, captured_at):
+            fight["_revealed"] = True
+            fight["_event_emitted"] = True
+            self.add_event(self._combat_event_text(fight))
         self._combat_version += 1
         self._combat_summary_cache = None
         return True
 
+    # --- HOME-250: uitslag verbergen tot het gevecht afgelopen is ---
+
+    def _fight_deadline(self, fight: dict[str, Any]) -> float:
+        captured_at = float(fight.get("captured_at") or 0.0)
+        duration_s = float(fight.get("duration_s") or 0.0)
+        return captured_at + duration_s + COMBAT_REVEAL_MARGIN_S
+
+    def _state_day_hour_matches(self, fight: dict[str, Any]) -> bool:
+        try:
+            fight_day = int(fight["day"]) if fight.get("day") is not None else int(self.day)
+            fight_hour = int(fight["hour"]) if fight.get("hour") is not None else int(self.hour)
+            return fight_day == int(self.day) and fight_hour == int(self.hour)
+        except (TypeError, ValueError):
+            return False
+
+    def _should_hide_fight(self, fight: dict[str, Any], now: float) -> bool:
+        if not self.hide_combat_result:
+            return False
+        phase = self.phase or ""
+        if phase in _COMBAT_PHASES:
+            # Nog in hetzelfde gevecht (zelfde dag/uur).
+            return self._state_day_hour_matches(fight)
+        if phase in _COMBAT_ENDED_PHASES:
+            # Fase is voorbij: gevecht is afgelopen.
+            return False
+        # Geen bruikbare fase-info (bv. alleen Player.log): tijd-fallback.
+        return now < self._fight_deadline(fight)
+
+    def _has_hidden_fights(self) -> bool:
+        return any(not f.get("_revealed", True) for f in self.combat_history)
+
+    def combat_hidden_ids(self) -> tuple[str, ...]:
+        return tuple(
+            str(f.get("id") or "")
+            for f in self.combat_history
+            if not f.get("_revealed", True)
+        )
+
+    def next_combat_reveal_deadline(self, now: float | None = None) -> float | None:
+        """Vroegste tijd-fallback-deadline van verborgen gevechten, of ``None``."""
+        if not self._has_hidden_fights():
+            return None
+        phase = self.phase or ""
+        if phase in _COMBAT_PHASES or phase in _COMBAT_ENDED_PHASES:
+            return None
+        deadlines = [
+            self._fight_deadline(f)
+            for f in self.combat_history
+            if not f.get("_revealed", True)
+        ]
+        return min(deadlines) if deadlines else None
+
+    @staticmethod
+    def _combat_event_text(fight: dict[str, Any]) -> str:
+        totals = fight.get("player_totals") or {}
+        res_lbl = tr("word.win") if fight.get("won") else tr("word.loss")
+        return tr(
+            "event.combat",
+            day=fight.get("day"),
+            opponent=fight.get("opponent_name"),
+            result=res_lbl,
+            damage=totals.get("total_damage", 0),
+            dps=totals.get("dps", 0),
+        )
+
+    def _apply_pending_held_fields(self) -> None:
+        if not self._pending_held_snapshot:
+            return
+        for field, value in self._pending_held_snapshot.items():
+            setattr(self, field, value)
+        self._pending_held_snapshot.clear()
+
+    def refresh_combat_visibility(self, now: float | None = None) -> bool:
+        """Onthul gevechten die afgelopen zijn; geeft ``True`` als er iets veranderde."""
+        if not self._has_hidden_fights():
+            return False
+        now = self._now() if now is None else now
+        changed = False
+        for fight in self.combat_history:
+            if fight.get("_revealed", True):
+                continue
+            if self._should_hide_fight(fight, now):
+                continue
+            fight["_revealed"] = True
+            changed = True
+            if not fight.get("_event_emitted", False):
+                fight["_event_emitted"] = True
+                self.add_event(self._combat_event_text(fight))
+        if changed:
+            if not self._has_hidden_fights():
+                self._apply_pending_held_fields()
+            self._combat_version += 1
+            self._combat_summary_cache = None
+        return changed
+
+    def set_hide_combat_result(self, enabled: bool) -> bool:
+        """Schakel de instelling om; uitzetten onthult verborgen gevechten meteen."""
+        enabled = bool(enabled)
+        if self.hide_combat_result == enabled:
+            return False
+        self.hide_combat_result = enabled
+        if enabled:
+            return False
+        return self.refresh_combat_visibility()
+
+    @staticmethod
+    def _public_fight(fight: dict[str, Any]) -> dict[str, Any]:
+        return {
+            k: v
+            for k, v in fight.items()
+            if not k.startswith("_") and k != "captured_at"
+        }
+
+    @staticmethod
+    def _hidden_fight_placeholder(fight: dict[str, Any]) -> dict[str, Any]:
+        opponent = fight.get("opponent_name")
+        fight_id = fight.get("id")
+        if not fight.get("_id_from_message", True):
+            # De fallback-id kan de winnaar bevatten; verberg die in de placeholder.
+            fight_id = f"combat-hidden-{fight.get('index', 0)}"
+        return {
+            "id": fight_id,
+            "day": fight.get("day"),
+            "hour": fight.get("hour"),
+            "opponent": opponent,
+            "opponent_name": opponent,
+            "combat_type": fight.get("combat_type"),
+            "result_hidden": True,
+        }
+
     def combat_summary(self) -> dict[str, Any]:
+        self.refresh_combat_visibility()
+        cache_key = (self._combat_version, self.combat_hidden_ids())
         if (
             self._combat_summary_cache is not None
-            and self._combat_summary_cache[0] == self._combat_version
+            and self._combat_summary_cache[0] == cache_key
         ):
             return self._combat_summary_cache[1]
 
-        history = list(self.combat_history)
-        latest = history[-1] if history else None
+        public_history: list[dict[str, Any]] = []
+        history: list[dict[str, Any]] = []
+        for fight in self.combat_history:
+            if fight.get("_revealed", True):
+                public_history.append(self._public_fight(fight))
+                history.append(fight)
+            else:
+                public_history.append(self._hidden_fight_placeholder(fight))
+        latest = public_history[-1] if public_history else None
         fights = len(history)
         wins = sum(1 for f in history if f.get("won"))
         losses = fights - wins
@@ -1780,13 +1968,14 @@ class RunState:
         summary = {
             "version": self._combat_version,
             "latest": latest,
-            "history": history,
+            "history": public_history,
             "match_stats": match_stats,
         }
-        self._combat_summary_cache = (self._combat_version, summary)
+        self._combat_summary_cache = (cache_key, summary)
         return summary
 
     def to_dict(self) -> dict[str, Any]:
+        self.refresh_combat_visibility()
         skills_out: list[dict[str, Any]] = []
         for s in self.skills:
             tid = s.get("template_id") or ""

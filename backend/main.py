@@ -129,6 +129,10 @@ class MonoCaptureRequest(BaseModel):
     enabled: bool
 
 
+class HideCombatResultRequest(BaseModel):
+    enabled: bool
+
+
 class LanguageRequest(BaseModel):
     language: str
 
@@ -149,7 +153,8 @@ class AppContext:
     def __init__(self) -> None:
         self.settings = load_settings()
         self.gamedata = GameData(GAME_DATA_DB)
-        self.state = RunState(self.gamedata)
+        self.hide_combat_result: bool = bool(self.settings.get("hide_combat_result", True))
+        self.state = RunState(self.gamedata, hide_combat_result=self.hide_combat_result)
         self.builds_store = BuildsStore(self.gamedata)
         self.meta_stats = MetaStatsStore()
         self.icon_extractor = IconExtractor(
@@ -181,6 +186,7 @@ class AppContext:
         self._broadcast_task: asyncio.Task[Any] | None = None
         self._broadcast_dirty: bool = False
         self._last_broadcast_ts: float = 0.0
+        self._combat_reveal_timer: asyncio.TimerHandle | None = None
         self._bg_tasks: list[asyncio.Task[Any]] = []
         # Freeze-diagnose (HOME-174)
         self.health_log = HealthLog(HEALTH_LOG)
@@ -226,6 +232,7 @@ class AppContext:
         snapshot die intussen binnenkomt het resultaat onder de sleutel niet vervuilt.
         """
         st = self.state
+        st.refresh_combat_visibility()
         builds = self.builds_store.builds
         inp: dict[str, Any] = {
             "language": self.language,
@@ -249,6 +256,7 @@ class AppContext:
             "stash_open": st.stash_open,
             "player": self._player_combatant(),
             "builds": builds,
+            "combat_hidden": st.combat_hidden_ids(),
         }
         inp["core_key"] = repr(
             (
@@ -281,6 +289,7 @@ class AppContext:
                 inp["reroll_cost"],
                 inp["rerolls_remaining"],
                 inp["stash_open"],
+                inp["combat_hidden"],
             )
         )
         return inp
@@ -589,6 +598,7 @@ class AppContext:
 
     def _build_payload(self, recs: dict[str, Any], sim_pending: bool = False) -> dict[str, Any]:
         set_language(self.language)
+        self.state.refresh_combat_visibility()
         state_dict = self.state.to_dict()
         for key in ("offered_items", "offered_skills"):
             if isinstance(state_dict.get(key), list):
@@ -606,6 +616,9 @@ class AppContext:
             "upgrade_advice": recs["upgrade_advice"],
             "matched_builds": recs["matched_builds"],
             "combat": self.state.combat_summary(),
+            "settings": {
+                "hide_combat_result": self.hide_combat_result,
+            },
             "hover_scan_active": bool(self.hover_ctrl and self.hover_ctrl.active),
             "builds_meta": self.builds_store.meta_info(),
             "meta_stats": self.meta_stats.info(),
@@ -626,6 +639,7 @@ class AppContext:
                 "auto_scan_choices": self.auto_scan_choices,
                 "mono_capture_enabled": self.mono_capture_enabled,
                 "markers_enabled": self.markers_enabled,
+                "hide_combat_result": self.hide_combat_result,
                 "language": self.language,
                 "mono": (
                     self.mono_manager.get_status()
@@ -694,15 +708,38 @@ class AppContext:
         except asyncio.CancelledError:
             pass
 
+    def _combat_reveal_timer_callback(self) -> None:
+        self._combat_reveal_timer = None
+        if self.state.refresh_combat_visibility():
+            self.schedule_broadcast()
+        self._schedule_combat_reveal_timer()
+
+    def _schedule_combat_reveal_timer(self) -> None:
+        """Lichte timer voor de tijd-fallback van verborgen gevechten (HOME-250)."""
+        if self._combat_reveal_timer is not None:
+            self._combat_reveal_timer.cancel()
+            self._combat_reveal_timer = None
+        deadline = self.state.next_combat_reveal_deadline()
+        if deadline is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        delay = max(0.01, deadline - self.state.monotonic_now())
+        self._combat_reveal_timer = loop.call_later(delay, self._combat_reveal_timer_callback)
+
     async def on_mono_snapshot(self, snap: dict[str, Any]) -> None:
         if self.state.apply_mono_snapshot(snap):
             if self._auto_scan_task and not self._auto_scan_task.done():
                 self._auto_scan_task.cancel()
                 self._auto_scan_task = None
+            self._schedule_combat_reveal_timer()
             self.schedule_broadcast()
 
     async def on_mono_combat_sim(self, data: dict[str, Any]) -> None:
         if self.state.apply_combat_sim(data):
+            self._schedule_combat_reveal_timer()
             self.schedule_broadcast()
 
     async def on_mono_status_change(self) -> None:
@@ -712,6 +749,7 @@ class AppContext:
         self.schedule_broadcast()
 
     async def on_log_change(self) -> None:
+        self._schedule_combat_reveal_timer()
         self.schedule_broadcast()
         if not self.auto_scan_choices or self.state.source == "prev" or self.is_mono_live():
             return
@@ -1064,6 +1102,9 @@ async def lifespan(app: FastAPI):
         ctx.hotkeys.stop()
     if ctx._broadcast_task and not ctx._broadcast_task.done():
         ctx._broadcast_task.cancel()
+    if ctx._combat_reveal_timer is not None:
+        ctx._combat_reveal_timer.cancel()
+        ctx._combat_reveal_timer = None
     if ctx._refresh_task and not ctx._refresh_task.done():
         ctx._refresh_task.cancel()
     for t in ctx._bg_tasks:
@@ -1261,6 +1302,18 @@ async def api_set_markers(body: AutoScanRequest) -> dict[str, Any]:
     c.markers_enabled = bool(body.enabled)
     c.settings["markers_enabled"] = c.markers_enabled
     save_settings(c.settings)
+    await c.broadcast_state()
+    return await c.full_payload()
+
+
+@app.post("/api/settings/hide-combat-result")
+async def api_set_hide_combat_result(body: HideCombatResultRequest) -> dict[str, Any]:
+    c = get_ctx()
+    c.hide_combat_result = bool(body.enabled)
+    c.settings["hide_combat_result"] = c.hide_combat_result
+    save_settings(c.settings)
+    c.state.set_hide_combat_result(c.hide_combat_result)
+    c._schedule_combat_reveal_timer()
     await c.broadcast_state()
     return await c.full_payload()
 

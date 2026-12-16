@@ -1337,7 +1337,8 @@ class TestMonoAndOverlay(unittest.TestCase):
         it0, it1, it2 = self.sample_items[0], self.sample_items[1], self.sample_items[2]
         sk1 = self.sample_skill
         enc = next(iter(self.gamedata.encounters_by_id.values()))
-        state = RunState(self.gamedata)
+        # HOME-250: dit test de aggregatie zonder de uitslag-maskering.
+        state = RunState(self.gamedata, hide_combat_result=False)
         state.hero = "Pygmalien"
         state.apply_mono_snapshot(
             {
