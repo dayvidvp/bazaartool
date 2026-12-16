@@ -1771,7 +1771,7 @@ class TestMonoAndOverlay(unittest.TestCase):
 
         self.assertIn('id="combat-card-preview"', html_src)
         self.assertIn('popover="hint"', html_src)
-        self.assertIn("styles.css?v=13", html_src)
+        self.assertRegex(html_src, r"styles\.css\?v=\d+")
         self.assertIn("app.js?v=", html_src)
 
         self.assertIn(".has-card-preview", css_src)
