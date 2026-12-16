@@ -419,6 +419,7 @@
       logText.textContent = t("dash.log_inactive");
     }
 
+    $("sim-pending-pill").hidden = !data.sim_pending;
     const hourTxt = st.hour ? ` · ${t("common.hour_short", { hour: st.hour })}` : "";
     $("day-phase-text").textContent = t("dash.day_phase", {
       day: st.day || 1,

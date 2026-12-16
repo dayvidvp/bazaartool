@@ -9,6 +9,7 @@ The Dutch version is `CHANGELOG.md`.
 ## [Unreleased]
 
 ### Changed
+- Recommendations now appear immediately in a fast phase without win chances ("calculating…" indicator); simulated win chances, the purchase plan and the step plan follow in a second push. The number of simulated board orders is configurable via `BAZAAR_SIM_TOPN` (default 3) (HOME-241).
 - The board markers show only real moves: items that merely shift because something is added or removed shift along automatically and get no frame, step number or `from>to`, but "shifts along" in the plan strip (HOME-239).
 
 ## [0.10.1] - 2026-12-16
