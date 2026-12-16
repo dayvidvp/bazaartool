@@ -8,6 +8,11 @@ The Dutch version is `CHANGELOG.md`.
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-16
+
+### Fixed
+- The app stopped giving recommendations as soon as a monster fight was offered: the cache key contained function addresses and changed on every call, so the recompute was cancelled endlessly. The key is now stable, the `repr` of combat specs no longer contains function addresses, and a safety net lets the computation finish after 5 consecutive cancels (`recompute_livelock` warning in `logs/health.log`) (HOME-243).
+
 ### Changed
 - Faster recomputation: no second reference board in the fast phase, no duplicate local-search starts, and board synergy results are reused across offers; an invalid or `<= 0` `BAZAAR_SIM_TOPN` falls back to the default (HOME-242).
 - `logs/health.log` now records per-part timings of each recompute (`recompute_parts_ms`, fast and full phase separately) and the board/stash/offer counts (`recompute_counts`) (HOME-242).

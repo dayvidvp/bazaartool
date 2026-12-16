@@ -141,6 +141,9 @@ def set_shutdown_callback(cb: Callable[[], None] | None) -> None:
     _shutdown_callback = cb
 
 
+MAX_CANCEL_STREAK = 5  # daarna laat de herberekening zich niet meer cancelen (HOME-243)
+
+
 class AppContext:
     def __init__(self) -> None:
         self.settings = load_settings()
@@ -198,6 +201,8 @@ class AppContext:
         self.last_parts_ms: dict[str, dict[str, float]] = {"fast": {}, "full": {}}
         self.last_recompute_counts: dict[str, int] = {}
         self._wanted_key: str | None = None  # cachesleutel van de actuele state (HOME-237)
+        self._cancel_streak = 0  # opeenvolgende cancels zonder afgeronde berekening (HOME-243)
+        self._force_finish = False  # vangnet: berekening laten afmaken i.p.v. cancelen
         self.last_recompute_ms: float = 0.0
 
     def _player_combatant(self) -> CombatantSpec | None:
@@ -265,7 +270,8 @@ class AppContext:
                 inp["day"],
                 inp["phase"],
                 inp["current_encounter"],
-                inp["player"],
+                # stabiele samenvatting; de CombatantSpec zelf bevatte functie-adressen (HOME-243)
+                sim_eval.board_signature(inp["player"]) if inp["player"] is not None else None,
                 inp["gold"],
                 inp["level"],
                 inp["choice_context"].get("kind"),
@@ -380,7 +386,7 @@ class AppContext:
             if self._fast_recs is not None and self._fast_recs[0] == inp["key"]:
                 return
             key = inp["key"]
-            sim_eval.set_cancel_check(lambda: self._wanted_key != key)
+            sim_eval.set_cancel_check(lambda: not self._force_finish and self._wanted_key != key)
             sim_eval.set_skip_sim(True)
             try:
                 sim_eval.raise_if_cancelled()
@@ -402,7 +408,7 @@ class AppContext:
                 return cached[1]
             if cancellable:
                 key = inp["key"]
-                sim_eval.set_cancel_check(lambda: self._wanted_key != key)
+                sim_eval.set_cancel_check(lambda: not self._force_finish and self._wanted_key != key)
                 try:
                     sim_eval.raise_if_cancelled()
                     return self._recommendations_locked(inp)
@@ -762,17 +768,26 @@ class AppContext:
     async def _refresh_recommendations(self) -> None:
         inp = self._recommendation_inputs()
         self._wanted_key = inp["key"]
+        if self._cancel_streak >= MAX_CANCEL_STREAK and not self._force_finish:
+            self._force_finish = True
+            logger.warning("Herberekening %d keer achter elkaar gecanceld; laat deze afmaken", self._cancel_streak)
+            self.health_log.write(
+                {"type": "warn", "code": "recompute_livelock", "cancels": self._cancel_streak}
+            )
         try:
             if self._recs is None or self._recs[0] != inp["key"]:
                 await asyncio.to_thread(self._fast_recommendations, inp)
                 if self._fast_recs is not None and self._fast_recs[0] == inp["key"]:
                     await self.broadcast_state()  # opties meteen tonen; winstkansen volgen
             await asyncio.to_thread(self._recommendations, inp, True)
+            self._cancel_streak = 0
         except sim_eval.Cancelled:
-            pass  # state is intussen veranderd: direct opnieuw met de actuele state
+            self._cancel_streak += 1  # state is intussen veranderd: direct opnieuw met de actuele state
         except Exception:  # noqa: BLE001 - niet opnieuw pushen, anders blijft dit herhalen
             logger.exception("Kon aanbevelingen niet berekenen")
             return
+        finally:
+            self._force_finish = False
         self._refresh_task = None
         self.schedule_broadcast()
 
