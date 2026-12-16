@@ -6,6 +6,11 @@ versies volgen [Semantic Versioning](https://semver.org/lang/nl/). De versie zel
 staat in `backend/version.py`; het buildnummer is de korte git-commit-hash.
 De Engelse versie staat in `CHANGELOG.en.md`.
 
+## [Unreleased]
+
+### Gewijzigd
+- De in-game markeringen hebben geen pijlen meer; het kader toont een compact label `van>naar` (`5>9`, `1>S`, `S>3`) en de markeringen verversen sneller na een verplaatsing (HOME-236).
+
 ## [0.10.1] - 2026-12-16
 
 ### Gewijzigd

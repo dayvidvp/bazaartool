@@ -27,7 +27,7 @@ from .best_choice import ROW_Y, mark_rect
 from .config import HOST, PORT
 from .overlay import GAME_EXE_NAMES, _foreground_pid, _process_exe_name
 
-POLL_MS = 400
+POLL_MS = 150
 
 # Kleurenpalet gelijk aan static/overlay.css
 BG = "#0d1117"
@@ -91,7 +91,6 @@ SS = 3  # supersampling per vorm: anti-aliasing voor lijnen en afgeronde hoeken
 _FONT_DIR = Path("C:/Windows/Fonts")
 _SURFACE_A = 235  # ~92% dekking, zoals de kaartjes van de app
 _FILL_A = 31  # ~12% tintvulling in een kader
-_ARROW_A = 217  # ~85%
 
 
 def _rgb(hex_color: str) -> tuple[int, int, int]:
@@ -144,17 +143,17 @@ class _Tile:
         return [*self.p(x1, y1), *self.p(x2, y2)]
 
     def commit(self, layer: Image.Image, shadow: int = 0, shadow_a: int = 110) -> None:
-        img = self.img
+        small = self.img.resize(self.size, Image.LANCZOS)
         if shadow:
-            alpha = img.getchannel("A").point(lambda v: v * shadow_a // 255)
-            blur = alpha.filter(ImageFilter.GaussianBlur(shadow * SS * 0.6))
-            sh = Image.new("RGBA", img.size, (0, 0, 0, 255))
+            # Schaduw op 1x i.p.v. supersampled: veel goedkoper, visueel gelijk (zacht).
+            alpha = small.getchannel("A").point(lambda v: v * shadow_a // 255)
+            blur = alpha.filter(ImageFilter.GaussianBlur(shadow * 0.6))
+            sh = Image.new("RGBA", small.size, (0, 0, 0, 255))
             sh.putalpha(blur)
-            full = Image.new("RGBA", img.size, (0, 0, 0, 0))
-            full.alpha_composite(sh, (0, min(round(shadow * SS * 0.5), img.size[1] - 1)))
-            full.alpha_composite(img)
-            img = full
-        small = img.resize(self.size, Image.LANCZOS)
+            full = Image.new("RGBA", small.size, (0, 0, 0, 0))
+            full.alpha_composite(sh, (0, min(round(shadow * 0.5), small.size[1] - 1)))
+            full.alpha_composite(small)
+            small = full
         # Klem op de laag (alpha_composite accepteert geen negatieve offsets).
         lx, ly = max(0, self.ox), max(0, self.oy)
         rx, ry = min(layer.width, self.ox + self.size[0]), min(layer.height, self.oy + self.size[1])
@@ -170,7 +169,7 @@ class _Renderer:
         self.layer = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         u = height / 1080
         self.u = u
-        self.label_px = max(14, round(height / 76))
+        self.label_px = max(14, round(height / 68))
         self.title_px = round(self.label_px * 1.05)
         self.note_px = max(12, round(self.label_px * 0.85))
         self.margin = max(6, round(height / 180))
@@ -332,80 +331,6 @@ class _Renderer:
             r = self.label_px * 0.875
             self.badge(max(r + 2, x1 + r * 0.3), max(r + 2, y1 + r * 0.3), int(frame["step"]))
 
-    # -- pijlen
-    def _anchor_xy(self, end: dict[str, Any], other_x: float, idx: int) -> tuple[float, float, float]:
-        """Middenpunt (x, y) en breedte van een uiteinde; stash = ankerpunt midden winkelrij."""
-        if end.get("row") == "stash":
-            y = (ROW_Y["shop"][0] + ROW_Y["shop"][1]) / 2 * self.h
-            spread = (idx - 1) * SLOT_PITCH_FRAC * self.h * 0.7
-            return min(max(other_x + spread, self.margin), self.w - self.margin), y, 0.0
-        x1, y1, x2, y2 = mark_rect({**end, "row": "board"}, self.w, self.h)
-        return (x1 + x2) / 2, (y1 + y2) / 2, x2 - x1
-
-    def arrows(self, moves: list[dict[str, Any]]) -> None:
-        board_top = ROW_Y["board"][0] * self.h
-        # Bord→bord: grootste spanwijdte krijgt de hoogste boog, zodat bogen niet overlappen.
-        b2b = [m for m in moves if m["from"].get("row") == "board" and m["to"].get("row") == "board"]
-        b2b.sort(key=lambda m: abs(m["to"]["socket"] - m["from"]["socket"]))
-        rank = {id(m): i for i, m in enumerate(b2b)}
-        stash_i = 0
-        for m in moves:
-            color = COLORS.get(m.get("tone"), COLORS["best"])
-            f, to = m["from"], m["to"]
-            if id(m) in rank:
-                x0, y0, _ = self._anchor_xy(f, 0, 0)
-                x3, y3, _ = self._anchor_xy(to, 0, 0)
-                apex = max(self.margin + self.label_px * 2, board_top - (22 + 30 * rank[id(m)]) * self.u
-                           - abs(x3 - x0) * 0.04)
-                lift = (min(y0, y3) - apex) / 0.75
-                pts = _bezier((x0, y0), (x0, y0 - lift), (x3, y3 - lift), (x3, y3))
-            else:
-                stash_i += 1
-                board_end = to if f.get("row") == "stash" else f
-                bx, by, _ = self._anchor_xy(board_end, 0, 0)
-                sx, sy, _ = self._anchor_xy({"row": "stash"}, bx, stash_i)
-                if f.get("row") == "stash":
-                    p0, p3 = (sx, sy), (bx, by)
-                else:
-                    p0, p3 = (bx, by), (sx, sy)
-                mid = (p0[1] + p3[1]) / 2
-                pts = _bezier(p0, (p0[0], mid), (p3[0], mid), p3)
-            self._arrow(pts, color)
-            self.obstacles += pts[::2]
-            if m.get("step"):
-                mx, my = pts[len(pts) // 2]
-                self.badge(mx, my, int(m["step"]))
-
-    def _arrow(self, pts: list[tuple[float, float]], color: str) -> None:
-        thick = max(4.0, 5.0 * self.u)
-        hl = thick * 3.2
-        tip = pts[-1]
-        # schacht stopt waar de pijlpunt begint
-        shaft = list(pts)
-        while len(shaft) > 2 and math.dist(shaft[-1], tip) < hl * 0.85:
-            shaft.pop()
-        ref = shaft[-1]
-        ang = math.atan2(tip[1] - ref[1], tip[0] - ref[0])
-        wing = thick * 1.7
-        left = (tip[0] - hl * math.cos(ang) + wing * math.sin(ang), tip[1] - hl * math.sin(ang) - wing * math.cos(ang))
-        right = (tip[0] - hl * math.cos(ang) - wing * math.sin(ang), tip[1] - hl * math.sin(ang) + wing * math.cos(ang))
-        xs = [p[0] for p in pts] + [left[0], right[0]]
-        ys = [p[1] for p in pts] + [left[1], right[1]]
-        t = _Tile((min(xs) - thick, min(ys) - thick, max(xs) + thick, max(ys) + thick), pad=self.shadow * 2)
-        col = (*_rgb(color), _ARROW_A)
-        sp = [t.p(*p) for p in shaft]
-        t.d.line(sp, fill=col, width=round(thick * SS), joint="curve")
-        r = thick * SS / 2
-        for cx, cy in (sp[0], sp[-1]):
-            t.d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=col)
-        tri = [t.p(*tip), t.p(*left), t.p(*right)]
-        t.d.polygon(tri, fill=col)
-        t.d.line([*tri, tri[0]], fill=col, width=round(thick * SS * 0.5), joint="curve")
-        for cx, cy in tri:
-            rr = thick * SS * 0.25
-            t.d.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], fill=col)
-        t.commit(self.layer, self.shadow, 80)
-
     # -- strook en banner
     def plan(self, plan: dict[str, Any]) -> None:
         items = plan.get("items") or []
@@ -438,27 +363,12 @@ class _Renderer:
     def run(self) -> Image.Image:
         m = self.marks
         rects = [(f, self.frame(f)) for f in m.get("frames", [])]
-        if m.get("moves"):
-            self.arrows(m["moves"])
         for f, r in rects:
             self.frame_label(f, r)
         if m.get("plan"):
             self.plan(m["plan"])
         self.banner(m.get("banner", []))
         return self.layer
-
-
-SLOT_PITCH_FRAC = 0.0979  # = best_choice.SLOT_W
-
-
-def _bezier(p0: tuple[float, float], p1: tuple[float, float], p2: tuple[float, float],
-            p3: tuple[float, float], n: int = 48) -> list[tuple[float, float]]:
-    out = []
-    for i in range(n + 1):
-        t = i / n
-        a, b, c, d = (1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t ** 2, t ** 3
-        out.append((a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]))
-    return out
 
 
 def render(marks: dict[str, Any], width: int, height: int) -> Image.Image:

@@ -22,7 +22,7 @@ MARKS = {
     ],
     "banner": [{"text": "Run: Dooley", "tone": "best"}],
     "plan": {"title": "Beste bord +12", "grid": 10, "items": [
-        {"row": "plan", "socket": 3, "slots": 1, "grid": 10, "tone": "best", "text": "Caracal\nvan plek 1", "step": 2},
+        {"row": "plan", "socket": 3, "slots": 1, "grid": 10, "tone": "best", "text": "Caracal\n1>3", "step": 2},
         {"row": "plan", "socket": 4, "slots": 1, "grid": 10, "tone": "skip", "text": "Knife\nblijft"},
     ]},
     "moves": [
@@ -64,21 +64,10 @@ class TestMarkerRender(unittest.TestCase):
             _, _, _, a = img.getpixel((x1 + 10, mid))
             self.assertTrue(0 < a < 250 or has_color(img, (x1 + 8, mid - 2, x1 + 14, mid + 2), COLORS[frame["tone"]]))
 
-    def test_arrow_drawn_between_two_sockets(self) -> None:
+    def test_no_arrows_between_frames(self) -> None:
         marks = {"frames": [], "banner": [], "moves": [
             {"step": 1, "title": "B", "tone": "best", "from": board(1, 1), "to": board(7, 1)}]}
-        img = render(marks, self.W, self.H)
-        a = mark_rect(board(1, 1), self.W, self.H)
-        b = mark_rect(board(7, 1), self.W, self.H)
-        top = ROW_Y["board"][0] * self.H
-        ax, bx = (a[0] + a[2]) / 2, (b[0] + b[2]) / 2
-        # Boog boven de bordrij, halverwege tussen de sockets; niets onder de bordrij.
-        arc = (ax + (bx - ax) * 0.4, 0, ax + (bx - ax) * 0.6, top)
-        self.assertTrue(has_color(img, arc, COLORS["best"]))
-        self.assertIsNone(img.crop((0, int(ROW_Y["board"][1] * self.H) + 40, self.W, self.H)).getbbox())
-        # De pijl begint en eindigt bij de sockets.
-        for x in (ax, bx):
-            self.assertIsNotNone(img.crop((int(x) - 30, int(top), int(x) + 30, int(top) + 200)).getbbox())
+        self.assertIsNone(render(marks, self.W, self.H).getbbox())
 
     def test_step_badge_uses_accent(self) -> None:
         img = render(MARKS, self.W, self.H)
@@ -90,15 +79,6 @@ class TestMarkerRender(unittest.TestCase):
             img = render(MARKS, w, h)
             self.assertEqual(img.size, (w, h))
             self.assertIsNotNone(img.getbbox())
-
-    def test_stash_arrows_both_directions(self) -> None:
-        for frm, to in (({"row": "stash"}, board(4, 1)), (board(4, 1), {"row": "stash"})):
-            marks = {"frames": [], "banner": [], "moves": [
-                {"step": 1, "title": "x", "tone": "stash", "from": frm, "to": to}]}
-            img = render(marks, self.W, self.H)
-            x1, _, x2, _ = mark_rect(board(4, 1), self.W, self.H)
-            shop_mid = int((ROW_Y["shop"][0] + ROW_Y["shop"][1]) / 2 * self.H)
-            self.assertIsNotNone(img.crop((0, shop_mid - 20, self.W, shop_mid + 20)).getbbox())
 
     def test_writes_samples_when_requested(self) -> None:
         out = os.environ.get("MARKER_SAMPLE_DIR")

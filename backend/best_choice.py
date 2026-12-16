@@ -128,7 +128,7 @@ def _board_plan(
         iid = o.get("instance_id")
         frames.append(
             {"row": "board", "socket": o["socket"], "slots": o.get("slots") or 1,
-             "grid": grid, "text": tr("marks.to_stash"), "tone": "stash",
+             "grid": grid, "text": tr("marks.move", src=o["socket"] - offset + 1, dst="S"), "tone": "stash",
              "inside": True, "step": step}
         )
         moves.append(
@@ -156,7 +156,7 @@ def _board_plan(
         frames.append(
             {"row": "board", "socket": current["socket"],
              "slots": current.get("slots") or 1, "grid": grid,
-             "text": tr("marks.to_slot", slot=e["socket"] - offset + 1),
+             "text": tr("marks.move", src=current["socket"] - offset + 1, dst=e["socket"] - offset + 1),
              "tone": "best", "inside": True, "step": step}
         )
         moves.append(
@@ -178,9 +178,9 @@ def _board_plan(
         if iid not in steps:
             tone, note = "skip", tr("marks.stays")
         elif current is None:
-            tone, note = "stash", tr("marks.from_stash")
+            tone, note = "stash", tr("marks.move", src="S", dst=absolute - offset + 1)
         else:
-            tone, note = "best", tr("marks.from_slot", slot=current["socket"] - offset + 1)
+            tone, note = "best", tr("marks.move", src=current["socket"] - offset + 1, dst=absolute - offset + 1)
         item = {"row": "plan", "socket": absolute, "slots": t.get("slots") or 1,
                 "grid": grid, "text": f"{t.get('title', '')}\n{note}", "tone": tone}
         if iid in steps:
