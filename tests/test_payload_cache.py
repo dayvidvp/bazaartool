@@ -118,7 +118,11 @@ class TestPayloadCache(unittest.TestCase):
         }
         self.assertTrue(payload["recommendations"] and payload["skill_recommendations"])
         for key in REC_KEYS:
-            self.assertEqual(payload[key], expected[key], key)
+            got = payload[key]
+            if key in ("recommendations", "skill_recommendations"):
+                # ``meta`` (bazaardb-statistiek, HOME-245) komt er alleen in de payload bij
+                got = [{k: v for k, v in r.items() if k != "meta"} for r in got]
+            self.assertEqual(got, expected[key], key)
         # Nieuwe payloadvelden voor HOME-209/214.
         for key in ("win_chance", "win_chance_delta", "sim_coverage"):
             self.assertIn(key, payload["optimization"])
