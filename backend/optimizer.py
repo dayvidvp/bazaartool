@@ -81,6 +81,28 @@ OFFER_UPGRADE_DELTA_FLOOR = 4.0  # was 10.0
 # vandaag (tempo en inkomsten), laat tellen scaling en de eindbuild. Meta-builds
 # wegen minder zwaar naarmate het bord verder van die build af staat of de build
 # niet meer haalbaar is; de gesimuleerde winstkans blijft leidend.
+# --- Meta-weging (HOME-246): alle gewichten hier, zodat ze makkelijk te tunen zijn ---
+META_CONFIDENCE_RUNS = 500.0  # K in runs / (runs + K): weinig runs -> zwakke bonus
+META_DELTA_POINTS = 6.0  # scorepunten per gemiddelde win boven het heldgemiddelde
+META_TENWIN_POINTS = 10.0  # scorepunten per 10 procentpunt 10-win-rate boven META_TENWIN_BASE
+META_TENWIN_BASE = 0.45
+META_DAY_POINTS = 6.0  # dagspecifieke winrate van de kaart t.o.v. 50%
+META_DAY_CONFIDENCE_BOARDS = 300.0
+META_CARD_MAX_POINTS = 8.0  # harde grens op de totale bonus (scorepunten, 0..100-schaal)
+META_SIM_WEIGHT = 0.4  # gewicht als de sim de volgorde bepaalt (de sim blijft leidend)
+META_DECAY_PER_DAY = 0.04  # het gewicht neemt af naarmate de run vordert
+META_MIN_WEIGHT = 0.4
+META_PAIR_MIN_BOARDS = 200
+META_PAIR_ADJACENT_POINTS = 6.0  # per paar: adjacent_share * (winrate - 0.5) * dit
+META_PAIR_MAX_POINTS = 1.5  # per paar
+META_PAIR_TOTAL_CAP = 4.0  # totaal per bord: tie-breaker, positionele regels gaan voor
+META_ARCHETYPE_LIMIT = 4  # aantal bazaardb-archetypes dat als extra build meedoet
+META_CORE_WEIGHT = 2  # kern-items wegen zwaarder dan supporting items
+META_ENC_WINS_POINTS = 25.0  # per verwachte extra win (winsRest)
+META_ENC_PICK_POINTS = 3.0  # (pickPct - 50) / 50 * dit
+META_ENC_MAX_POINTS = 6.0
+META_ENC_CONFIDENCE_SEEN = 200.0
+
 PHASE_EARLY_MAX_DAY = 4
 PHASE_LATE_MIN_DAY = 8
 LEVEL_LATE = 10  # power spike op level 10; level 13 is de laatste
@@ -267,6 +289,60 @@ def _build_meta_counts(builds: list[dict[str, Any]] | None) -> dict[str, int]:
         for tid in b.get("item_ids") or []:
             counts[tid] = counts.get(tid, 0) + 1
     return counts
+
+
+def _meta_day_weight(day: int) -> float:
+    return max(META_MIN_WEIGHT, 1.0 - META_DECAY_PER_DAY * (max(1, int(day or 1)) - 1))
+
+
+def _meta_card_bonus(
+    meta_stats: Any, hero: str, card_id: str, day: int
+) -> tuple[float, dict[str, Any] | None]:
+    """Begrensde scorebonus (punten) uit de meta-statistiek van een kaart; alleen lookups.
+
+    Geeft ``(0.0, None)`` zonder store of zonder gegevens voor de kaart.
+    """
+    if meta_stats is None or not getattr(meta_stats, "loaded", False) or not card_id:
+        return 0.0, None
+    stat = meta_stats.card_stat(hero, card_id)
+    if not stat:
+        return 0.0, None
+    runs = float(stat.get("runs") or 0)
+    conf = runs / (runs + META_CONFIDENCE_RUNS) if runs > 0 else 0.0
+    pts = float(stat.get("delta") or 0.0) * META_DELTA_POINTS
+    tw = stat.get("ten_win_rate")
+    if tw is not None:
+        pts += (float(tw) - META_TENWIN_BASE) * 10.0 * META_TENWIN_POINTS
+    pts *= conf
+    dw = meta_stats.card_day_winrate(hero, card_id, day)
+    if dw:
+        boards = float(dw["boards"])
+        pts += (float(dw["winrate"]) - 0.5) * META_DAY_POINTS * boards / (boards + META_DAY_CONFIDENCE_BOARDS)
+    pts = max(-META_CARD_MAX_POINTS, min(META_CARD_MAX_POINTS, pts))
+    return pts, stat
+
+
+def _meta_card_reason(key: str, stat: dict[str, Any]) -> str:
+    runs = int(stat.get("runs") or 0)
+    runs_txt = f"{runs / 1000:.0f}k" if runs >= 1000 else str(runs)
+    return tr(key, delta=f"{float(stat.get('delta') or 0.0):+.1f}", runs=runs_txt)
+
+
+def _meta_pair_bonus(order: list[tuple[OwnedItem, CardItem]], ctx: Any) -> float:
+    """Kleine bonus voor buurparen die volgens bazaardb vaak naast elkaar staan en winnen."""
+    meta = getattr(ctx, "meta_stats", None)
+    if meta is None or len(order) < 2:
+        return 0.0
+    hero = ctx.meta_hero
+    total = 0.0
+    for i in range(len(order) - 1):
+        st = meta.pair_stat(hero, order[i][0].template_id, order[i + 1][0].template_id)
+        if not st or st["boards"] < META_PAIR_MIN_BOARDS or st["winrate"] is None:
+            continue
+        share = st["adjacent_share"] or 0.0
+        pts = share * (st["winrate"] - 0.5) * META_PAIR_ADJACENT_POINTS
+        total += max(-META_PAIR_MAX_POINTS, min(META_PAIR_MAX_POINTS, pts))
+    return max(-META_PAIR_TOTAL_CAP, min(META_PAIR_TOTAL_CAP, total))
 
 
 def run_phase(day: int = 1, level: int | None = None) -> str:
@@ -625,6 +701,8 @@ class _BoardScoring:
         "memo",
         "order_cache",
         "_meta_sig",
+        "meta_stats",
+        "meta_hero",
     )
 
     def __init__(
@@ -643,6 +721,8 @@ class _BoardScoring:
         # Door de aanroeper gedeelde cache van ``find_top_orders``-resultaten (HOME-242).
         self.order_cache: dict[tuple[Any, ...], Any] | None = None
         self._meta_sig: tuple[Any, ...] | None = None
+        self.meta_stats: Any = None  # HOME-246: optionele MetaStatsStore voor de paar-bonus
+        self.meta_hero = ""
         if pairs:
             self.prime(pairs, skills)
             self._fully_primed = True
@@ -1142,6 +1222,8 @@ def score_board_order(
     )
 
     total = pos_score + syn_score + power_score
+    if ctx.meta_stats is not None:
+        total += _meta_pair_bonus(order, ctx)
     result = (total, pos_score, syn_score, power_score)
     if len(ctx.memo) < _SCORE_MEMO_LIMIT:
         ctx.memo[memo_key] = result
@@ -1895,6 +1977,7 @@ def optimize_placement(
     sim_meta: dict[str, Any] | None = None,
     level: int | None = None,
     order_cache: dict[tuple[Any, ...], Any] | None = None,
+    meta_stats: Any = None,
 ) -> dict[str, Any]:
     """``order_cache``: optioneel gedeeld tussen aanroepen met dezelfde hero/skills/slot-effecten."""
     if sim_meta is not None:
@@ -1934,6 +2017,9 @@ def optimize_placement(
     meta_counts = _weighted_meta_counts(builds, owned_items, gamedata, day, level)
     ctx = _BoardScoring(meta_counts, pairs, skills)
     ctx.order_cache = order_cache
+    if meta_stats is not None and getattr(meta_stats, "loaded", False):
+        ctx.meta_stats = meta_stats
+        ctx.meta_hero = (hero or "").strip()
     current_board_pairs = sorted(
         [(o, c) for o, c in pairs if o.section == "Player"],
         key=lambda p: p[0].socket,
@@ -2163,12 +2249,47 @@ def optimize_placement(
     }
 
 
+def _bazaardb_builds(
+    hero: str, meta_stats: Any, gamedata: GameData | None
+) -> list[dict[str, Any]]:
+    """Archetypes uit de meta-stats als extra builds (bron ``bazaardb``)."""
+    if meta_stats is None or not getattr(meta_stats, "loaded", False) or not hero:
+        return []
+    archs = sorted(meta_stats.archetypes(hero), key=lambda a: -int(a.get("count") or 0))
+    out: list[dict[str, Any]] = []
+    for a in archs[:META_ARCHETYPE_LIMIT]:
+        ids = list(dict.fromkeys([*a["core"], *a["supporting"]]))
+        if not ids:
+            continue
+        titles = []
+        for tid in ids:
+            c = gamedata.get_item(tid) if gamedata is not None else None
+            titles.append(c.title if c else tid)
+        out.append(
+            {
+                "id": f"bazaardb:{a['key']}",
+                "hero": hero,
+                "title": tr("build.bazaardb_title", hero=hero, count=a["count"]),
+                "archetype": None,
+                "author": "bazaardb.gg",
+                "source": "bazaardb",
+                "item_ids": ids,
+                "item_titles": titles,
+                "core_ids": list(a["core"]),
+                "ten_win_rate": a.get("ten_win_rate"),
+                "count": a["count"],
+            }
+        )
+    return out
+
+
 def match_meta_builds(
     hero: str,
     owned_items: list[OwnedItem],
     builds: list[dict[str, Any]],
     limit: int = 8,
     gamedata: GameData | None = None,
+    meta_stats: Any = None,
 ) -> list[dict[str, Any]]:
     owned_ids = {o.template_id for o in owned_items}
     board_ids = {o.template_id for o in owned_items if o.section == "Player"}
@@ -2186,6 +2307,7 @@ def match_meta_builds(
                 if tg and tg != "Loot":
                     owned_tags[tg] += weight
 
+    builds = list(builds) + _bazaardb_builds(hero_clean, meta_stats, gamedata)
     filtered = [
         b
         for b in builds
@@ -2227,8 +2349,14 @@ def match_meta_builds(
         )
         is_same_hero = (not hero_clean) or (b.get("hero", "").lower() == hero_lower)
         pct = round(100.0 * len(matched) / len(item_ids), 1)
+        core_ids = set(b.get("core_ids") or ())
+        match_weight = sum(META_CORE_WEIGHT if m["template_id"] in core_ids else 1 for m in matched)
         ranked.append(
             {
+                "match_weight": match_weight,
+                "source": b.get("source"),
+                "ten_win_rate": b.get("ten_win_rate"),
+                "run_count": b.get("count"),
                 "id": b.get("id"),
                 "hero": b.get("hero"),
                 "title": b.get("title"),
@@ -2251,10 +2379,11 @@ def match_meta_builds(
 
     ranked.sort(
         key=lambda x: (
-            x["match_count"],
+            x["match_weight"],  # = match_count voor gescrapete builds
             x["board_match_count"],
             1 if x["is_same_hero"] else 0,
             x["match_pct"],
+            x.get("ten_win_rate") or 0.0,
             x["tag_overlap"],
             x.get("date") or "",
         ),
@@ -2276,6 +2405,7 @@ def baseline_placement(
     sim_budget_ms: float = SIM_BOARD_BUDGET_MS,
     use_sim: bool = True,
     level: int | None = None,
+    meta_stats: Any = None,
 ) -> dict[str, Any]:
     """Referentiebord voor ``recommend_offers``/``recommend_skills``: alleen builds van de hero."""
     hero_lower = (hero or "").strip().lower()
@@ -2294,6 +2424,7 @@ def baseline_placement(
         use_sim=use_sim,
         sim_meta=sim_meta,
         level=level,
+        meta_stats=meta_stats,
     )
     result["_win_ci_low"] = sim_meta.get("ci_low")
     result["_win_ci_high"] = sim_meta.get("ci_high")
@@ -2404,6 +2535,7 @@ def recommend_offers(
     use_sim: bool = True,
     level: int | None = None,
     gold: int | None = None,
+    meta_stats: Any = None,
 ) -> list[dict[str, Any]]:
     if not offered_items:
         return []
@@ -2437,6 +2569,7 @@ def recommend_offers(
             sim_budget_ms=per_offer_budget,
             use_sim=use_sim,
             level=level,
+            meta_stats=meta_stats,
         )
     base_score = baseline["score"]
     base_wc = baseline.get("win_chance")
@@ -2456,6 +2589,7 @@ def recommend_offers(
             sim_budget_ms=per_offer_budget,
             use_sim=True,
             level=level,
+            meta_stats=meta_stats,
         )
         base_wc = fresh_base.get("win_chance")
         base_ci_low = fresh_base.get("_win_ci_low")
@@ -2520,6 +2654,7 @@ def recommend_offers(
             sim_meta=sim_meta,
             level=level,
             order_cache=order_cache,
+            meta_stats=meta_stats,
         )
         delta = with_offer["score"] - base_score
 
@@ -2653,7 +2788,11 @@ def recommend_offers(
             first_ms = with_offer.get("first_fire_ms") or 0
             reasons.append(tr("offer.slow_board", seconds=f"{first_ms / 1000:.1f}"))
 
-        heuristic_norm = max(0, min(100, round(32 + raw_points * 1.15)))
+        meta_pts, meta_stat = _meta_card_bonus(meta_stats, hero_clean, card.id, day)
+        meta_pts *= _meta_day_weight(day)
+        heuristic_norm = max(0, min(100, round(32 + raw_points * 1.15 + meta_pts)))
+        if meta_stat is not None and abs(meta_pts) >= 0.5:
+            reasons.append(_meta_card_reason("offer.meta_stats", meta_stat))
         if sim_used:
             reasons.append(tr("offer.win_delta", delta=f"{win_delta * 100:+.1f}"))
             if sim_tied:
@@ -2663,7 +2802,10 @@ def recommend_offers(
                 norm_score = heuristic_norm
             else:
                 # Winstkans is leidend; ``score`` blijft een geheel getal 0..100.
-                norm_score = max(0, min(100, round(50.0 + win_delta * 250.0)))
+                # De meta-bonus stuurt hier slechts begrensd bij (sim blijft leidend).
+                norm_score = max(
+                    0, min(100, round(50.0 + win_delta * 250.0 + meta_pts * META_SIM_WEIGHT))
+                )
         else:
             norm_score = heuristic_norm
             if wc is not None and cov is not None and cov < SIM_MIN_COVERAGE:
@@ -2801,6 +2943,7 @@ def build_purchase_plan(
     sim_budget_ms: float = PLAN_SIM_BUDGET_MS,
     use_sim: bool = True,
     level: int | None = None,
+    meta_stats: Any = None,
 ) -> dict[str, Any]:
     """Beste aankoopcombinatie binnen het beschikbare goud, als geordend stappenplan.
 
@@ -2833,6 +2976,7 @@ def build_purchase_plan(
             sim_budget_ms=min(SIM_BOARD_BUDGET_MS, max(20.0, sim_budget_ms * 0.4)),
             use_sim=use_sim,
             level=level,
+            meta_stats=meta_stats,
         )
     base_score = float(baseline.get("score") or 0.0)
     base_wc = baseline.get("win_chance")
@@ -2850,6 +2994,7 @@ def build_purchase_plan(
             sim_budget_ms=min(SIM_BOARD_BUDGET_MS, max(20.0, sim_budget_ms * 0.4)),
             use_sim=True,
             level=level,
+            meta_stats=meta_stats,
         )
         base_wc = fresh_base.get("win_chance")
     rec_map = {
@@ -2926,6 +3071,7 @@ def build_purchase_plan(
             sim_budget_ms=budget,
             use_sim=use_sim,
             level=level,
+            meta_stats=meta_stats,
         )
         c["preview"] = opt
         c["win_chance"] = opt.get("win_chance")
@@ -2998,6 +3144,7 @@ def build_purchase_plan(
                 sim_budget_ms=max(10.0, combo_budget),
                 use_sim=use_sim and combo_budget > 0,
                 level=level,
+                meta_stats=meta_stats,
             )
             wc = opt.get("win_chance")
             cov = opt.get("sim_coverage")
@@ -3228,6 +3375,7 @@ def recommend_skills(
     health: int | None = None,
     sim_budget_ms: float | None = None,
     use_sim: bool = True,
+    meta_stats: Any = None,
 ) -> list[dict[str, Any]]:
     if not offered_skills:
         return []
@@ -3258,6 +3406,7 @@ def recommend_skills(
             health=health,
             sim_budget_ms=per_skill_budget,
             use_sim=use_sim,
+            meta_stats=meta_stats,
         )
     base_score = baseline["score"]
     board_cards: list[tuple[CardItem, str]] = []
@@ -3288,6 +3437,7 @@ def recommend_skills(
             hero=hero,
             sim_budget_ms=per_skill_budget,
             use_sim=use_sim,
+            meta_stats=meta_stats,
         )
         board_delta = with_sk["score"] - base_score
 
@@ -3320,9 +3470,14 @@ def recommend_skills(
         if already_owned:
             raw -= 30.0
 
+        meta_pts, meta_stat = _meta_card_bonus(meta_stats, hero_clean, sk.id, day)
+        meta_pts *= _meta_day_weight(day)
+        raw += meta_pts
         norm_score = max(0, min(100, round(raw)))
 
         reasons: list[str] = []
+        if meta_stat is not None and abs(meta_pts) >= 0.5:
+            reasons.append(_meta_card_reason("skill.meta_stats", meta_stat))
         if already_owned:
             reasons.append(tr("skill.already_owned"))
         if board_delta >= 2.0:
@@ -3484,6 +3639,7 @@ def recommend_encounters(
     active_skills: list[SkillCard] | None = None,
     day: int = 1,
     player: CombatantSpec | None = None,
+    meta_stats: Any = None,
 ) -> list[dict[str, Any]]:
     if not offered_encounters:
         return []
@@ -3703,6 +3859,25 @@ def recommend_encounters(
             else:
                 score += max(-25.0, min(25.0, float(cv_val.value)))
                 reasons.append(cv_reason)
+
+        if meta_stats is not None and getattr(meta_stats, "loaded", False):
+            ns = meta_stats.node_stat(hero_clean or "*", str(enc.id), day)
+            if ns:
+                seen = float(ns.get("n_seen") or 0)
+                conf = seen / (seen + META_ENC_CONFIDENCE_SEEN) if seen > 0 else 0.0
+                pts = float(ns.get("wins_rest") or 0.0) * META_ENC_WINS_POINTS
+                if ns.get("pick_pct") is not None:
+                    pts += (float(ns["pick_pct"]) - 50.0) / 50.0 * META_ENC_PICK_POINTS
+                pts = max(-META_ENC_MAX_POINTS, min(META_ENC_MAX_POINTS, pts * conf))
+                score += pts
+                if abs(pts) >= 0.5:
+                    reasons.append(
+                        tr(
+                            "enc.meta_node",
+                            pick=f"{float(ns.get('pick_pct') or 0.0):.0f}",
+                            wins=f"{float(ns.get('wins_rest') or 0.0):+.2f}",
+                        )
+                    )
 
         if not reasons:
             reasons.append(enc.description or tr("enc.generic"))
