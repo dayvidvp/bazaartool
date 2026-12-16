@@ -6,7 +6,7 @@ versies volgen [Semantic Versioning](https://semver.org/lang/nl/). De versie zel
 staat in `backend/version.py`; het buildnummer is de korte git-commit-hash.
 De Engelse versie staat in `CHANGELOG.en.md`.
 
-## [Unreleased]
+## [0.11.0] - 2026-12-16
 
 ### Toegevoegd
 - Enchant-pedestals (zoals Murkwood Bayou) tonen nu een advies welk item de enchantment het best kan krijgen, ook in de encounter-lijst (HOME-238).

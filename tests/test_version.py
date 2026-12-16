@@ -16,6 +16,11 @@ SAMPLE = """# Changelog
 
 Intro-tekst die genegeerd wordt.
 
+## [Unreleased]
+
+### Toegevoegd
+- Nog niet uitgebracht.
+
 ## [1.2.0] - 2026-12-06
 
 ### Toegevoegd
@@ -47,11 +52,18 @@ class TestVersion(unittest.TestCase):
         )
         self.assertEqual(rel[1]["sections"], [{"title": "", "items": ["Item zonder sectie."]}])
 
+    def test_version_info_skips_unreleased(self) -> None:
+        with patch.object(version, "load_changelog", return_value=parse_changelog(SAMPLE)):
+            info = version.version_info(limit=1)
+        self.assertEqual(info["version"], __version__)
+        self.assertEqual([r["version"] for r in info["changelog"]], ["1.2.0"])
+
     def test_real_changelogs_start_with_current_version(self) -> None:
         for lang in ("nl", "en"):
             rel = load_changelog(lang)
             self.assertTrue(rel, lang)
             self.assertEqual(rel[0]["version"], __version__, lang)
+            self.assertNotIn("Unreleased", [r["version"] for r in rel], lang)
             self.assertTrue(all(s["items"] for r in rel for s in r["sections"]), lang)
         # NL en EN beschrijven dezelfde versies.
         self.assertEqual(
