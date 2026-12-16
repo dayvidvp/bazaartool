@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
-__version__ = "0.10.1"
+__version__ = "0.11.0"
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 UNKNOWN_BUILD = "onbekend"
@@ -52,6 +52,7 @@ def parse_changelog(text: str) -> list[dict[str, Any]]:
 
     Elke versie: ``{"version", "date", "sections": [{"title", "items": [...]}]}``.
     Vervolgregels van een bullet (ingesprongen) worden aan dat item toegevoegd.
+    Een ``## [Unreleased]``-sectie wordt overgeslagen.
     """
     releases: list[dict[str, Any]] = []
     current: dict[str, Any] | None = None
@@ -62,6 +63,10 @@ def parse_changelog(text: str) -> list[dict[str, Any]]:
             continue
         m = _VERSION_RE.match(line)
         if m and not line.startswith("###"):
+            if m.group(1).lower() == "unreleased":
+                current = None
+                section = None
+                continue
             current = {"version": m.group(1), "date": (m.group(2) or "").strip(), "sections": []}
             releases.append(current)
             section = None

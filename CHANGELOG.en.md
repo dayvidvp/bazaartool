@@ -6,15 +6,20 @@ versions follow [Semantic Versioning](https://semver.org/). The version itself
 lives in `backend/version.py`; the build number is the short git commit hash.
 The Dutch version is `CHANGELOG.md`.
 
-## [Unreleased]
+## [0.11.0] - 2026-12-16
+
+### Added
+- Enchant pedestals (such as Murkwood Bayou) now show advice on which item is best to give the enchantment to, also in the encounter list (HOME-238).
+- In-game markers now show a frame at the current position of each item to move, with a "TO SLOT n" label and a step number, and arrows from the current position or from the stash to the target slot with the same step number; the strip below the board shows the same numbers (HOME-232).
 
 ### Changed
+- A stale recommendation recompute is now aborted as soon as the state changes, so a rapid follow-up event no longer waits for the outdated result to finish (HOME-237).
+- The marker layer over the game is drawn with anti-aliasing, rounded frames, translucent fills and shadow in the style of the app (HOME-232).
 - The board markers show only real moves: items that merely shift because something is added or removed shift along automatically and get no frame, step number or `from>to`, but "shifts along" in the plan strip (HOME-239).
 
 ## [0.10.1] - 2026-12-16
 
 ### Changed
-- A stale recommendation recompute is now aborted as soon as the state changes, so a rapid follow-up event no longer waits for the outdated result to finish (HOME-237).
 - The in-game markers (frames and labels for the best choice and best board) are restyled to match the app (HOME-227).
 - The in-game markers no longer have arrows; the frame shows a compact `from>to` label (`5>9`, `1>S`, `S>3`) and markers refresh faster after a move (HOME-236).
 
