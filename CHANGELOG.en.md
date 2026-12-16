@@ -14,6 +14,7 @@ The Dutch version is `CHANGELOG.md`.
 ## [0.10.1] - 2026-12-16
 
 ### Changed
+- A stale recommendation recompute is now aborted as soon as the state changes, so a rapid follow-up event no longer waits for the outdated result to finish (HOME-237).
 - The in-game markers (frames and labels for the best choice and best board) are restyled to match the app (HOME-227).
 - The in-game markers no longer have arrows; the frame shows a compact `from>to` label (`5>9`, `1>S`, `S>3`) and markers refresh faster after a move (HOME-236).
 
