@@ -33,6 +33,7 @@ PLAYER_PREV_LOG = Path(
 )
 
 META_BUILDS_CACHE = DATA_DIR / "meta_builds_cache.json"
+META_STATS_FILE = Path(os.environ.get("BAZAAR_META_STATS", str(DATA_DIR / "meta_stats.json")))
 LAST_CAPTURE_PNG = DATA_DIR / "last_capture.png"
 SETTINGS_FILE = DATA_DIR / "settings.json"
 
