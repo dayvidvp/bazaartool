@@ -6,10 +6,13 @@ versions follow [Semantic Versioning](https://semver.org/). The version itself
 lives in `backend/version.py`; the build number is the short git commit hash.
 The Dutch version is `CHANGELOG.md`.
 
-## [Unreleased]
+## [0.10.1] - 2026-12-16
+
+### Changed
+- The in-game markers (frames and labels for the best choice and best board) are restyled to match the app (HOME-227).
 
 ### Fixed
-- Board sockets (absolute) and optimizer slots (relative) are now converted correctly via `board_offset`, so recommendations point at the right slot on the board (HOME-226).
+- The best board and markers now sit in the right place on a board with fewer than 10 slots, and items that stay put show "stays" (HOME-226).
 
 ## [0.10.0] - 2026-12-15
 

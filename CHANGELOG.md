@@ -14,8 +14,13 @@ De Engelse versie staat in `CHANGELOG.en.md`.
 ### Gewijzigd
 - De markeringlaag over het spel wordt getekend met anti-aliasing, afgeronde kaders, doorschijnende vlakken en schaduw in de stijl van de app (HOME-232).
 
+## [0.10.1] - 2026-12-16
+
+### Gewijzigd
+- De in-game markeringen (kaders en labels voor de beste keuze en het beste bord) zijn herstijld in de stijl van de app (HOME-227).
+
 ### Opgelost
-- Bord-sockets (absoluut) en optimizer-slots (relatief) worden correct omgezet via `board_offset`, zodat aanbevelingen naar het juiste slot op het bord wijzen (HOME-226).
+- Het beste bord en de markeringen staan nu op de juiste plek bij een bord met minder dan 10 slots, en items die blijven staan krijgen "blijft" (HOME-226).
 
 ## [0.10.0] - 2026-12-15
 
