@@ -10,6 +10,7 @@ The Dutch version is `CHANGELOG.md`.
 
 ### Changed
 - The in-game markers (frames and labels for the best choice and best board) are restyled to match the app (HOME-227).
+- The in-game markers no longer have arrows; the frame shows a compact `from>to` label (`5>9`, `1>S`, `S>3`) and markers refresh faster after a move (HOME-236).
 
 ### Fixed
 - The best board and markers now sit in the right place on a board with fewer than 10 slots, and items that stay put show "stays" (HOME-226).
