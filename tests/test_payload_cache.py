@@ -201,6 +201,76 @@ class TestPayloadCache(unittest.TestCase):
         self.assertIsNone(ctx._refresh_task)
 
 
+
+class TestStableKeyWithMonster(unittest.TestCase):
+    """Cachesleutel stabiel bij aangeboden monster; geen cancel-livelock (HOME-243)."""
+
+    @staticmethod
+    def _ctx_with_monster() -> AppContext:
+        ctx = _make_ctx()
+        gd, st = ctx.gamedata, ctx.state
+        c = gd.get_item_by_title("28 Hour Fitness")
+        st.board.append(OwnedItem("fit", c.id, c.title, c.size, c.slots, "Bronze", 2, "Player"))
+        monster = gd.get_monster_by_title("Chilly Charles")
+        st.add_offered_encounter(monster.encounter_id, source="manual", confidence=100.0)
+        return ctx
+
+    def test_key_stable_with_monster_offered(self) -> None:
+        ctx = self._ctx_with_monster()
+        a, b = ctx._recommendation_inputs(), ctx._recommendation_inputs()
+        self.assertIsNotNone(a["player"])
+        self.assertEqual(a["key"], b["key"])
+        self.assertEqual(a["core_key"], b["core_key"])
+
+    def test_repr_item_spec_has_no_function_address(self) -> None:
+        from backend import combat_sim as cs
+
+        gd = AppContext().gamedata
+        bad = [
+            c.title for c in gd.items_by_id.values()
+            if " at 0x" in repr(cs.item_spec_from_card(c))
+        ]
+        self.assertEqual(bad, [])
+
+    def test_refresh_completes_with_monster_offered(self) -> None:
+        ctx = self._ctx_with_monster()
+        ws = _FakeWs()
+        ctx.ws_clients.add(ws)
+
+        async def run() -> None:
+            await ctx.broadcast_state()
+            for _ in range(600):
+                t = ctx._refresh_task
+                if t is None:
+                    break
+                await asyncio.sleep(0.05)
+            await asyncio.sleep(0.3)
+
+        asyncio.run(run())
+        self.assertIsNotNone(ctx._recs)
+        self.assertEqual(ctx._recs[0], ctx._recommendation_inputs()["key"])
+
+    def test_livelock_safety_net_forces_finish(self) -> None:
+        ctx = _make_ctx()
+        ctx._cancel_streak = main_mod.MAX_CANCEL_STREAK
+        seen: list[bool] = []
+        orig = ctx._recommendations
+
+        def spy(inp, cancellable=False):
+            seen.append(ctx._force_finish)
+            ctx._wanted_key = "ander"  # zou normaal cancelen
+            return orig(inp, cancellable)
+
+        async def run() -> None:
+            with mock.patch.object(ctx, "_recommendations", spy):
+                await ctx._refresh_recommendations()
+
+        asyncio.run(run())
+        self.assertEqual(seen, [True])
+        self.assertIsNotNone(ctx._recs)
+        self.assertEqual(ctx._cancel_streak, 0)
+        self.assertFalse(ctx._force_finish)
+
 if __name__ == "__main__":
     unittest.main()
 

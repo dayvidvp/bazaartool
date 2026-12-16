@@ -8,6 +8,11 @@ De Engelse versie staat in `CHANGELOG.en.md`.
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-16
+
+### Opgelost
+- App gaf geen aanbevelingen meer zodra een monstergevecht werd aangeboden: de cachesleutel bevatte functie-adressen en veranderde bij elke aanroep, waardoor de herberekening eindeloos werd gecanceld. De sleutel is nu stabiel, `repr` van de gevechtsspecs bevat geen functie-adressen meer, en een vangnet laat de berekening afmaken na 5 opeenvolgende cancels (waarschuwing `recompute_livelock` in `logs/health.log`) (HOME-243).
+
 ### Gewijzigd
 - Herberekening sneller: geen tweede referentiebord meer in de snelle fase, geen dubbele local-search-starts en hergebruik van de bord-synergieberekening tussen offers; `BAZAAR_SIM_TOPN` met ongeldige waarde of `<= 0` valt terug op de standaard (HOME-242).
 - `logs/health.log` bevat nu per herberekening de tijd per onderdeel (`recompute_parts_ms`, snelle en volledige fase apart) en de aantallen board/stash/offers (`recompute_counts`) (HOME-242).

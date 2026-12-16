@@ -90,10 +90,10 @@ class Sel:
     rel: str = "section"
     side: str = "own"
     exclude_self: bool = False
-    pred: Callable[..., bool] | None = None
+    pred: Callable[..., bool] | None = field(default=None, repr=False)
     count: int = 0
     random: bool = False
-    count_val: Callable[..., float] | None = None
+    count_val: Callable[..., float] | None = field(default=None, repr=False)
     include_self: bool = False  # positioneel: de eigenaar zelf telt ook mee (IncludeOrigin)
 
 
@@ -116,11 +116,11 @@ class Effect:
     state: str = ""  # card targets: only items that are "heated"|"flying" (dynamic combat state)
     nearest: bool = False  # card targets left/right: only the nearest `count` item(s) ("the item to the left")
     sel: Sel | None = None  # generieke doelselectie (gestructureerde data); heeft voorrang op target/tag/count
-    val: Callable[..., float] | None = None  # dynamische waarde val(fight, side_idx, src, seen) (is al definitief)
-    prereqs: tuple = ()  # voorwaarden prereq(fight, side_idx, src) -> bool
+    val: Callable[..., float] | None = field(default=None, repr=False)  # dynamische waarde val(fight, side_idx, src, seen) (is al definitief)
+    prereqs: tuple = field(default=(), repr=False)  # voorwaarden prereq(fight, side_idx, src) -> bool
     sign: float = 1.0  # buff: -1 voor Subtract
     on: str = ""  # speler-effecten: "self"|"foe"|"both" (standaard per soort: schade/burn/poison -> foe)
-    cost: Callable[..., float] | float | None = None  # Tempo-kosten: alleen uitvoeren als er genoeg Tempo is
+    cost: Callable[..., float] | float | None = field(default=None, repr=False)  # Tempo-kosten: alleen uitvoeren als er genoeg Tempo is
 
 
 @dataclass
@@ -153,8 +153,8 @@ class Modifier:
     tags: tuple[str, ...] = ()  # attr "addtags": voegt deze types toe aan de geselecteerde items
     tags_from: Sel | None = None  # attr "addtags": neem de types van deze items over
     sel: Sel | None = None  # gestructureerde data: doelselectie (heeft voorrang op ``target``)
-    val: Callable[..., float] | None = None  # dynamische waarde val(fight, side_idx, owner, item, seen)
-    prereqs: tuple = ()  # voorwaarden prereq(fight, side_idx, owner) -> bool
+    val: Callable[..., float] | None = field(default=None, repr=False)  # dynamische waarde val(fight, side_idx, owner, item, seen)
+    prereqs: tuple = field(default=(), repr=False)  # voorwaarden prereq(fight, side_idx, owner) -> bool
 
 
 @dataclass
