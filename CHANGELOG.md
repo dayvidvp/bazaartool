@@ -18,6 +18,7 @@ De Engelse versie staat in `CHANGELOG.en.md`.
 
 ### Gewijzigd
 - De in-game markeringen (kaders en labels voor de beste keuze en het beste bord) zijn herstijld in de stijl van de app (HOME-227).
+- De in-game markeringen hebben geen pijlen meer; het kader toont een compact label `van>naar` (`5>9`, `1>S`, `S>3`) en de markeringen verversen sneller na een verplaatsing (HOME-236).
 
 ### Opgelost
 - Het beste bord en de markeringen staan nu op de juiste plek bij een bord met minder dan 10 slots, en items die blijven staan krijgen "blijft" (HOME-226).

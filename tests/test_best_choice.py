@@ -76,14 +76,14 @@ class TestBestChoice(unittest.TestCase):
         self.assertEqual(marks["plan"]["title"], "BESTE BORD +4.5")
         self.assertEqual(
             [item["text"] for item in marks["plan"]["items"]],
-            ["a\nblijft", "new\nuit stash", "b\nvan plek 2"],
+            ["a\nblijft", "new\nS>2", "b\n2>3"],
         )
         self.assertEqual(
             [i.get("step") for i in marks["plan"]["items"]], [None, 2, 3]
         )
         self.assertEqual(
             [(f["socket"], f["text"], f["tone"], f["step"]) for f in marks["frames"]],
-            [(2, "NAAR STASH", "stash", 1), (1, "NAAR PLEK 3", "best", 3)],
+            [(2, "3>S", "stash", 1), (1, "2>3", "best", 3)],
         )
         self.assertEqual(
             marks["moves"],
@@ -146,12 +146,12 @@ class TestBestChoice(unittest.TestCase):
         self.assertEqual([i["socket"] for i in items], [3, 4, 5])
         self.assertEqual({i["grid"] for i in items}, {10})
         self.assertEqual(
-            [i["text"] for i in items], ["a\nblijft", "new\nuit stash", "b\nvan plek 2"]
+            [i["text"] for i in items], ["a\nblijft", "new\nS>2", "b\n2>3"]
         )
         self.assertEqual([i.get("step") for i in items], [None, 2, 3])
         self.assertEqual(
             [(f["socket"], f["grid"], f["text"], f["step"]) for f in marks["frames"]],
-            [(5, 10, "NAAR STASH", 1), (4, 10, "NAAR PLEK 3", 3)],
+            [(5, 10, "3>S", 1), (4, 10, "2>3", 3)],
         )
         self.assertEqual(
             [(m["step"], m["title"], m["from"], m["to"]) for m in marks["moves"]],
@@ -183,7 +183,7 @@ class TestBestChoice(unittest.TestCase):
         # Stap 1 = b naar plek 1, stap 2 = a naar plek 2 (links -> rechts op doelsocket).
         self.assertEqual(
             [(f["socket"], f["text"], f["tone"], f["step"]) for f in marks["frames"]],
-            [(1, "NAAR PLEK 1", "best", 1), (0, "NAAR PLEK 2", "best", 2)],
+            [(1, "2>1", "best", 1), (0, "1>2", "best", 2)],
         )
         self.assertEqual([i.get("step") for i in marks["plan"]["items"]], [2, 1])
         self.assertEqual(
@@ -200,11 +200,11 @@ class TestBestChoice(unittest.TestCase):
         self.assertEqual(marks_en["plan"]["title"], "BEST BOARD +1")
         self.assertEqual(
             [(f["socket"], f["text"]) for f in marks_en["frames"]],
-            [(1, "TO SLOT 1"), (0, "TO SLOT 2")],
+            [(1, "2>1"), (0, "1>2")],
         )
         self.assertEqual(
             [i["text"] for i in marks_en["plan"]["items"]],
-            ["a\nfrom slot 1", "b\nfrom slot 2"],
+            ["a\n1>2", "b\n2>1"],
         )
 
     def test_stash_item_gets_move_without_board_frame(self) -> None:
@@ -220,7 +220,7 @@ class TestBestChoice(unittest.TestCase):
         self.assertEqual(marks["frames"], [])
         self.assertEqual(
             [(i["text"], i.get("step")) for i in marks["plan"]["items"]],
-            [("a\nblijft", None), ("new\nuit stash", 1)],
+            [("a\nblijft", None), ("new\nS>2", 1)],
         )
         self.assertEqual(
             marks["moves"],
@@ -231,7 +231,7 @@ class TestBestChoice(unittest.TestCase):
         marks_en = best_marks(state, {"optimization": opt})
         self.assertEqual(
             [i["text"] for i in marks_en["plan"]["items"]],
-            ["a\nstays", "new\nfrom stash"],
+            ["a\nstays", "new\nS>2"],
         )
 
     def test_item_to_stash_gets_step_on_frame_and_move(self) -> None:
@@ -245,7 +245,7 @@ class TestBestChoice(unittest.TestCase):
         marks = best_marks(state, {"optimization": opt})
         self.assertEqual(
             marks["frames"],
-            [{"row": "board", "socket": 2, "slots": 2, "grid": 10, "text": "NAAR STASH",
+            [{"row": "board", "socket": 2, "slots": 2, "grid": 10, "text": "3>S",
               "tone": "stash", "inside": True, "step": 1}],
         )
         self.assertEqual(
@@ -257,7 +257,7 @@ class TestBestChoice(unittest.TestCase):
         self.assertEqual([i.get("step") for i in marks["plan"]["items"]], [None])
         set_language("en")
         self.assertEqual(
-            best_marks(state, {"optimization": opt})["frames"][0]["text"], "TO STASH"
+            best_marks(state, {"optimization": opt})["frames"][0]["text"], "3>S"
         )
 
     def test_six_slot_board_uses_relative_slot_numbers_with_absolute_sockets(self) -> None:
@@ -275,11 +275,11 @@ class TestBestChoice(unittest.TestCase):
         marks = best_marks(state, {"optimization": opt})
         self.assertEqual(
             [(f["socket"], f["text"], f["step"]) for f in marks["frames"]],
-            [(4, "NAAR PLEK 1", 1), (2, "NAAR PLEK 2", 2), (3, "NAAR PLEK 3", 3)],
+            [(4, "3>1", 1), (2, "1>2", 2), (3, "2>3", 3)],
         )
         self.assertEqual(
             [i["text"] for i in marks["plan"]["items"]],
-            ["c\nvan plek 3", "a\nvan plek 1", "b\nvan plek 2"],
+            ["c\n3>1", "a\n1>2", "b\n2>3"],
         )
         self.assertEqual(
             [(m["step"], m["title"], m["from"]["socket"], m["to"]["socket"])
@@ -320,8 +320,8 @@ class TestBestChoice(unittest.TestCase):
         # Zelfde stapnummer op kader, move en plan-item.
         self.assertEqual(
             [(f["socket"], f["text"], f["step"]) for f in marks["frames"]],
-            [(2, "NAAR STASH", 1), (3, "NAAR STASH", 2),
-             (4, "NAAR PLEK 2", 5), (1, "NAAR PLEK 4", 6)],
+            [(2, "3>S", 1), (3, "4>S", 2),
+             (4, "5>2", 5), (1, "2>4", 6)],
         )
         self.assertEqual(
             [(i["text"].split("\n")[0], i.get("step")) for i in marks["plan"]["items"]],
@@ -335,7 +335,7 @@ class TestBestChoice(unittest.TestCase):
         marks_en = best_marks(state, {"optimization": opt})
         self.assertEqual(
             [f["text"] for f in marks_en["frames"]],
-            ["TO STASH", "TO STASH", "TO SLOT 2", "TO SLOT 4"],
+            ["3>S", "4>S", "5>2", "2>4"],
         )
 
 
