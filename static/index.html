@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <title data-i18n="dash.page_title">Bazaar Helper — Live Adviseur &amp; Bord Optimizer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=14">
+  <link rel="stylesheet" href="/static/styles.css?v=15">
 </head>
 <body>
   <header class="topbar">
@@ -279,6 +279,11 @@
             <span data-i18n="dash.settings_mono_toggle">Direct Memory Capture (Frida/Mono) inschakelen</span>
           </label>
           <p id="dbg-mono-detail" class="panel-hint" style="margin-bottom: 10px;" data-i18n="dash.settings_mono_hint">Leest bord, goud, HP en winkelkeuzes direct uit TheBazaar.exe (valt automatisch terug op Player.log + OCR).</p>
+          <label class="setting-toggle">
+            <input type="checkbox" id="hide-combat-result-toggle" checked>
+            <span data-i18n="dash.settings_hide_combat_result_toggle">Uitslag verbergen tot het gevecht afgelopen is</span>
+          </label>
+          <p class="panel-hint" style="margin-bottom: 10px;" data-i18n="dash.settings_hide_combat_result_hint">Verbergt winst/verlies, schade en gevechtslog zolang het gevecht in het spel nog bezig is.</p>
           <label class="setting-field">
             <span data-i18n="dash.settings_target_label">Doelscherm voor OCR-scans</span>
             <select id="capture-target-select">
@@ -344,8 +349,8 @@
     </div>
   </div>
 
-  <script src="/static/i18n.js?v=7"></script>
-  <script src="/static/app.js?v=19"></script>
+  <script src="/static/i18n.js?v=8"></script>
+  <script src="/static/app.js?v=20"></script>
   <script src="/static/whats_new.js?v=3"></script>
 </body>
 </html>

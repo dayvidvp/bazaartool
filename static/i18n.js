@@ -277,6 +277,9 @@
     "dash.combat_empty":
       "Start een gevecht om live schade-, heal-, burn- en matchstatistieken te zien.",
     "dash.combat_filter_empty": "Geen gevechten gevonden voor dit filter.",
+    "dash.combat_in_progress": "⚔️ Gevecht bezig…",
+    "dash.combat_in_progress_short": "Gevecht bezig…",
+    "dash.combat_in_progress_hint": "Uitslag wordt getoond zodra het gevecht afgelopen is.",
     "dash.combat_no_fights": "Nog geen gevechten.",
     "dash.combat_dmg_chart_aria": "Damage per gevecht",
     "dash.combat_timeline_short": "Te kort gevecht voor timeline-grafiek.",
@@ -315,6 +318,9 @@
     "dash.settings_mono_hint":
       "Leest bord, goud, HP en winkelkeuzes direct uit TheBazaar.exe (valt automatisch terug op Player.log + OCR).",
     "dash.settings_mono_status": "Status: {label}{detail} · Snapshots: {count}",
+    "dash.settings_hide_combat_result_toggle": "Uitslag verbergen tot het gevecht afgelopen is",
+    "dash.settings_hide_combat_result_hint":
+      "Verbergt winst/verlies, schade en gevechtslog zolang het gevecht in het spel nog bezig is.",
     "dash.settings_target_label": "Doelscherm voor OCR-scans",
     "dash.settings_target_primary": "Hoofdscherm (altijd primair scherm)",
     "dash.settings_target_tip":
@@ -411,6 +417,8 @@
     "ov.battle_combat": "Gevecht",
     "ov.battle_sim_processing":
       "Combat-simulatie wordt verwerkt... Live damage, burn, heal & tegenstander-kaarten verschijnen zo.",
+    "ov.battle_result_hidden":
+      "⚔️ Gevecht bezig… Uitslag en statistieken verschijnen zodra het gevecht afgelopen is.",
     "ov.battle_your_board": "Jouw actieve bord ({count})",
     "ov.battle_your_skills": "Jouw skills ({count})",
     "ov.battle_empty_html":
@@ -709,6 +717,9 @@
     "dash.combat_empty":
       "Start a fight to see live damage, heal, burn, and match statistics.",
     "dash.combat_filter_empty": "No fights found for this filter.",
+    "dash.combat_in_progress": "⚔️ Fight in progress…",
+    "dash.combat_in_progress_short": "Fight in progress…",
+    "dash.combat_in_progress_hint": "Result will be shown once the fight finishes.",
     "dash.combat_no_fights": "No fights yet.",
     "dash.combat_dmg_chart_aria": "Damage per fight",
     "dash.combat_timeline_short": "Fight too short for timeline chart.",
@@ -747,6 +758,9 @@
     "dash.settings_mono_hint":
       "Reads board, gold, HP, and shop choices directly from TheBazaar.exe (automatically falls back to Player.log + OCR).",
     "dash.settings_mono_status": "Status: {label}{detail} · Snapshots: {count}",
+    "dash.settings_hide_combat_result_toggle": "Hide fight result until the fight finishes",
+    "dash.settings_hide_combat_result_hint":
+      "Hides win/loss, damage, and combat log while the fight is still playing in-game.",
     "dash.settings_target_label": "Target display for OCR scans",
     "dash.settings_target_primary": "Main display (always primary monitor)",
     "dash.settings_target_tip":
@@ -843,6 +857,8 @@
     "ov.battle_combat": "Combat",
     "ov.battle_sim_processing":
       "Processing combat simulation... Live damage, burn, heal & opponent cards will appear shortly.",
+    "ov.battle_result_hidden":
+      "⚔️ Fight in progress… Result and statistics will appear once the fight finishes.",
     "ov.battle_your_board": "Your active board ({count})",
     "ov.battle_your_skills": "Your skills ({count})",
     "ov.battle_empty_html":

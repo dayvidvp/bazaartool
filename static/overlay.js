@@ -1275,10 +1275,11 @@
     const combat = data.combat || {};
     const latest = combat.latest || null;
     const isCombatPhase = st.phase === "CombatState" || st.phase === "PVPCombatState";
+    const isLatestHidden = Boolean(latest && latest.result_hidden);
 
     const battleBadge = $("battle-badge");
     if (battleBadge) {
-      battleBadge.hidden = !isCombatPhase;
+      battleBadge.hidden = !(isCombatPhase || isLatestHidden);
     }
 
     const latestId = latest ? String(latest.id || "") : "";
@@ -1288,44 +1289,54 @@
 
     const latestMatchesRound =
       Boolean(latest) &&
+      !isLatestHidden &&
       (!isCombatPhase ||
         (Number(latest.day || 0) === Number(st.day || 0) &&
           Number(latest.hour ?? -1) === Number(st.hour ?? -1)));
 
+    const showLiveView = isLatestHidden || (isCombatPhase && !latestMatchesRound);
     const historyLen = (combat.history || []).length;
     const combatVersion = combat.version ?? historyLen;
     const langTag = window.I18n ? window.I18n.getLanguage() : "nl";
     let battleKey = "";
-    if (isCombatPhase && !latestMatchesRound) {
+    if (showLiveView) {
       const boardSig = (st.board || [])
         .map((it) => `${it.instance_id || it.template_id}:${it.tier || ""}`)
         .join(",");
       const skillSig = (st.skills || [])
         .map((sk) => sk.instance_id || sk.template_id || "")
         .join(",");
-      const encTitleKey = (st.current_encounter && st.current_encounter.title) || "";
-      battleKey = `live|${langTag}|${st.phase}|${st.day || 1}|${st.hour || 0}|${st.hero || ""}|${st.health ?? ""}|${st.health_max ?? ""}|${encTitleKey}|${boardSig}|${skillSig}`;
+      const encTitleKey =
+        (isLatestHidden && (latest.opponent_name || latest.opponent)) ||
+        (st.current_encounter && st.current_encounter.title) ||
+        "";
+      battleKey = `live|${langTag}|${isLatestHidden ? 1 : 0}|${latestId}|${st.phase}|${st.day || 1}|${st.hour || 0}|${st.hero || ""}|${st.health ?? ""}|${st.health_max ?? ""}|${encTitleKey}|${boardSig}|${skillSig}`;
     } else {
-      battleKey = `post|${langTag}|${combatVersion}|${historyLen}|${latestId}|${isCombatPhase ? 1 : 0}|${latestMatchesRound ? 1 : 0}|${st.hero || ""}`;
+      battleKey = `post|${langTag}|${combatVersion}|${historyLen}|${latestId}|${isLatestHidden ? 1 : 0}|${isCombatPhase ? 1 : 0}|${latestMatchesRound ? 1 : 0}|${st.hero || ""}`;
     }
     if (battleKey === lastBattleRenderKey) return;
     lastBattleRenderKey = battleKey;
 
-    if (isCombatPhase && !latestMatchesRound) {
+    if (showLiveView) {
       const encTitle =
+        (isLatestHidden && (latest.opponent_name || latest.opponent)) ||
         (st.current_encounter && st.current_encounter.title) ||
-        (st.phase === "PVPCombatState" ? t("ov.battle_pvp_opp") : t("ov.battle_combat"));
+        (st.phase === "PVPCombatState" || (isLatestHidden && latest.combat_type === "PVP")
+          ? t("ov.battle_pvp_opp")
+          : t("ov.battle_combat"));
+      const liveDay = (isLatestHidden && latest.day) || st.day || 1;
+      const liveHour = (isLatestHidden && latest.hour) || st.hour || 0;
       const boardItems = st.board || [];
       const skillItems = st.skills || [];
       let html = `
         <div class="stats-banner">
           <div>
             <div class="stats-banner-title">⚔️ ${escapeHtml(encTitle)}</div>
-            <div class="stats-banner-sub">${escapeHtml(t("common.day", { day: st.day || 1 }))}${st.hour ? ` · ${escapeHtml(t("common.hour_short", { hour: st.hour }))}` : ""} · ${escapeHtml(st.hero || t("common.hero"))}${st.health ? ` · ❤️ ${st.health}/${st.health_max || st.health}` : ""}</div>
+            <div class="stats-banner-sub">${escapeHtml(t("common.day", { day: liveDay }))}${liveHour ? ` · ${escapeHtml(t("common.hour_short", { hour: liveHour }))}` : ""} · ${escapeHtml(st.hero || t("common.hero"))}${st.health ? ` · ❤️ ${st.health}/${st.health_max || st.health}` : ""}</div>
           </div>
           <span class="battle-live-pill">● ${escapeHtml(t("common.live"))}</span>
         </div>
-        <div class="empty-box">${escapeHtml(t("ov.battle_sim_processing"))}</div>
+        <div class="empty-box">${escapeHtml(isLatestHidden ? t("ov.battle_result_hidden") : t("ov.battle_sim_processing"))}</div>
       `;
       if (boardItems.length) {
         html += `<div class="section-sep">${escapeHtml(t("ov.battle_your_board", { count: boardItems.length }))}</div>`;
@@ -1427,24 +1438,26 @@
     const combat = data.combat || {};
     const latest = combat.latest || null;
     const history = combat.history || [];
+    const visibleHistory = history.filter((f) => !f.result_hidden);
+    const latestHidden = Boolean(latest && latest.result_hidden);
     const ms = combat.match_stats || {};
 
     const badge = $("stats-badge");
     const isCombatPhase = st.phase === "CombatState" || st.phase === "PVPCombatState";
-    if (history.length > 0) {
+    if (visibleHistory.length > 0) {
       badge.hidden = false;
-      badge.textContent = String(history.length);
+      badge.textContent = String(visibleHistory.length);
     } else {
       badge.hidden = true;
     }
 
-    $("stats-summary-pill").textContent = history.length
+    $("stats-summary-pill").textContent = visibleHistory.length
       ? `${ms.wins || 0}-${ms.losses || 0} (${ms.win_rate_pct || 0}%)`
       : t("ov.fights_count_zero");
 
     const box = $("stats-content");
     const langTag = window.I18n ? window.I18n.getLanguage() : "nl";
-    const statsKey = `${statsMode}|${langTag}|${combat.version ?? history.length}|${history.length}|${latest ? latest.id || "" : ""}|${isCombatPhase ? 1 : 0}`;
+    const statsKey = `${statsMode}|${langTag}|${combat.version ?? history.length}|${history.length}|${visibleHistory.length}|${latest ? latest.id || "" : ""}|${latestHidden ? 1 : 0}|${isCombatPhase ? 1 : 0}`;
     if (statsKey === lastStatsRenderKey) return;
     lastStatsRenderKey = statsKey;
 
@@ -1458,6 +1471,10 @@
     }
 
     if (statsMode === "latest" && latest) {
+      if (latestHidden) {
+        box.innerHTML = `<div class="empty-box">${escapeHtml(t("ov.battle_result_hidden"))}</div>`;
+        return;
+      }
       const p = latest.player_totals || {};
       const o = latest.opponent_totals || {};
       const cards = (latest.player_cards || []).slice(0, 8);
@@ -1545,6 +1562,10 @@
     }
 
     // "run" mode
+    if (!visibleHistory.length) {
+      box.innerHTML = `<div class="empty-box">${escapeHtml(latestHidden ? t("ov.battle_result_hidden") : t("ov.stats_empty_live"))}</div>`;
+      return;
+    }
     const topCards = (ms.top_cards || []).slice(0, 6);
     const maxCardImpact = Math.max(1, ...topCards.map((c) => c.impact || 0));
     let html = `
@@ -1607,6 +1628,12 @@
       .reverse()
       .slice(0, 6)
       .map((f) => {
+        if (f.result_hidden) {
+          return `<div class="fight-mini-row">
+          <span>⚔️ ${escapeHtml(t("common.day", { day: f.day }))} · ${escapeHtml(f.opponent_name || f.opponent || t("common.opponent"))}</span>
+          <span style="color:var(--muted)">${escapeHtml(t("dash.combat_in_progress_short"))}</span>
+        </div>`;
+        }
         const pt = f.player_totals || {};
         return `<div class="fight-mini-row">
           <span>${f.won ? "🏆" : "💀"} ${escapeHtml(t("common.day", { day: f.day }))} · ${escapeHtml(f.opponent_name || "")}</span>
