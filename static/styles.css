@@ -2207,3 +2207,95 @@ details.fight-item > summary:hover {
   outline-color: var(--accent);
   box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 28%, transparent);
 }
+
+/* HOME-247: Meta-statistieken blok (bazaardb) en compacte meta-badge */
+.meta-stats-block {
+  margin-bottom: 14px;
+}
+.meta-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+}
+.meta-stats-info {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.meta-stats-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.meta-stats-title-row h3 {
+  margin: 0;
+}
+.meta-stats-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.meta-stats-warning {
+  margin: 6px 0 0;
+  padding: 5px 9px;
+  border-radius: 7px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+}
+.meta-stats-howto {
+  margin: 8px 0 0;
+  font-size: 0.78rem;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.meta-stats-howto a {
+  color: var(--accent);
+}
+.meta-stats-howto code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 0.75rem;
+}
+.meta-stats-feedback {
+  margin: 6px 0 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.meta-stats-feedback.is-ok {
+  color: var(--good);
+}
+.meta-stats-feedback.is-error {
+  color: var(--bad);
+}
+.meta-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.4;
+  border: 1px solid color-mix(in srgb, currentColor 35%, transparent);
+  cursor: help;
+}
+.meta-badge.meta-pos {
+  color: var(--good);
+  background: color-mix(in srgb, var(--good) 14%, transparent);
+}
+.meta-badge.meta-neg {
+  color: var(--bad);
+  background: color-mix(in srgb, var(--bad) 14%, transparent);
+}
+.meta-badge.meta-flat {
+  color: var(--muted);
+  background: var(--surface-alt);
+  border-color: var(--border);
+}

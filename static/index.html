@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <title data-i18n="dash.page_title">Bazaar Helper — Live Adviseur &amp; Bord Optimizer</title>
-  <link rel="stylesheet" href="/static/styles.css?v=13">
+  <link rel="stylesheet" href="/static/styles.css?v=14">
 </head>
 <body>
   <header class="topbar">
@@ -209,6 +209,24 @@
           <p id="builds-meta-text" class="panel-hint" data-i18n="dash.builds_meta_init">Bron: bazaar-builds.net (lokaal gecachet)</p>
         </div>
       </div>
+      <div id="meta-stats-block" class="subpanel meta-stats-block" aria-labelledby="meta-stats-heading">
+        <div class="meta-stats-row">
+          <div class="meta-stats-info">
+            <div class="meta-stats-title-row">
+              <h3 id="meta-stats-heading" data-i18n="meta.heading">Meta-statistieken (bazaardb)</h3>
+              <span id="meta-stats-pill" class="pill pill-muted" data-i18n="meta.status_empty">Niet geladen</span>
+            </div>
+            <p id="meta-stats-summary" class="panel-hint" data-i18n="meta.summary_empty">Nog geen meta-stats.json geïmporteerd.</p>
+            <p id="meta-stats-warning" class="meta-stats-warning" role="status" hidden data-i18n="meta.stale_warning">Let op: deze meta-statistieken zijn ouder dan 7 dagen — importeer een recenter bestand.</p>
+          </div>
+          <div class="meta-stats-actions">
+            <input type="file" id="meta-stats-file" accept=".json,application/json" hidden>
+            <button type="button" id="btn-import-meta-stats" class="btn btn-secondary btn-sm" data-i18n="meta.btn_import">Importeer meta-stats</button>
+          </div>
+        </div>
+        <p class="meta-stats-howto" data-i18n-html="meta.how_to_html">Open <a href="https://bazaardb.gg/run/meta" target="_blank" rel="noopener">bazaardb.gg/run/meta</a>, F12 → Netwerk → <code>meta-stats</code> → Response opslaan als .json</p>
+        <p id="meta-stats-feedback" class="meta-stats-feedback" role="status" aria-live="polite" hidden></p>
+      </div>
       <div id="builds-grid" class="builds-grid">
         <div class="empty-state" data-i18n="dash.builds_loading">Meta builds worden geladen...</div>
       </div>
@@ -326,8 +344,8 @@
     </div>
   </div>
 
-  <script src="/static/i18n.js?v=6"></script>
-  <script src="/static/app.js?v=18"></script>
+  <script src="/static/i18n.js?v=7"></script>
+  <script src="/static/app.js?v=19"></script>
   <script src="/static/whats_new.js?v=3"></script>
 </body>
 </html>

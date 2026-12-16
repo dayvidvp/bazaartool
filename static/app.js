@@ -166,6 +166,55 @@
     return inner ? `<div class="sim-metrics">${inner}</div>` : "";
   }
 
+  // HOME-247: Nederlandse getalnotatie en compacte bazaardb meta-badge
+  function fmtNlDecimal(n, digits = 1) {
+    return Number(n || 0).toLocaleString("nl-NL", {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
+  }
+
+  function fmtNlInt(n) {
+    return Math.round(Number(n || 0)).toLocaleString("nl-NL");
+  }
+
+  function metaBadgeHtml(meta) {
+    if (!meta || typeof meta.delta !== "number" || !Number.isFinite(meta.delta)) return "";
+    const rounded = Math.round(meta.delta * 10) / 10;
+    const norm = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
+    const cls = norm > 0 ? "meta-pos" : norm < 0 ? "meta-neg" : "meta-flat";
+    const label = `${norm > 0 ? "+" : ""}${fmtNlDecimal(norm, 1)}`;
+    const wins = fmtNlDecimal(meta.wins_avg, 1);
+    const runs = fmtNlInt(meta.runs);
+    const hasTen = typeof meta.ten_win_rate === "number" && Number.isFinite(meta.ten_win_rate);
+    const tooltip = hasTen
+      ? t("meta.badge_tooltip", { wins, ten_win: Math.round(meta.ten_win_rate * 100), runs })
+      : t("meta.badge_tooltip_no_ten", { wins, runs });
+    return `<span class="meta-badge ${cls}" title="${escapeHtml(tooltip)}">${escapeHtml(label)}</span>`;
+  }
+
+  function formatMetaUpdatedAt(iso) {
+    if (!iso) return "-";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) {
+      return String(iso).slice(0, 16).replace("T", " ");
+    }
+    return d.toLocaleString("nl-NL", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  function formatMetaAge(ageHours) {
+    if (typeof ageHours !== "number" || !Number.isFinite(ageHours)) return t("meta.age_unknown");
+    if (ageHours < 1) return t("meta.age_lt_hour");
+    if (ageHours < 24) return t("meta.age_hours", { hours: fmtNlDecimal(ageHours, 1) });
+    return t("meta.age_days", { days: fmtNlDecimal(ageHours / 24, 1) });
+  }
+
   // HOME-215: genummerd stappenplan bovenaan het dashboard, gekoppeld aan kaarten/vakken/markeringen.
   function formatPlanDelta(delta) {
     if (typeof delta !== "number" || !Number.isFinite(delta)) return null;
@@ -724,6 +773,7 @@
                   <div class="offer-badges">
                     <span class="tag-chip">${escapeHtml(s.starting_tier || "Bronze")}</span>
                     ${s.synergy_delta > 0 ? `<span class="tag-chip">${escapeHtml(t("dash.board_score_delta", { delta: s.synergy_delta }))}</span>` : ""}
+                    ${metaBadgeHtml(s.meta)}
                     ${tags}
                   </div>
                 </div>
@@ -765,6 +815,7 @@
                   <div class="offer-badges">
                     ${enchBadgeHtml(r.enchantment)}
                     <span class="tag-chip">${escapeHtml(r.size)} (${escapeHtml(formatSlotCount(r.slots || 1))})</span>
+                    ${metaBadgeHtml(r.meta)}
                     ${tags}
                   </div>
                 </div>
@@ -1151,6 +1202,33 @@
       .slice(0, 6)
       .map((e) => `<div>${escapeHtml(e)}</div>`)
       .join("");
+  }
+
+  function renderMetaStats(metaStats) {
+    const pill = $("meta-stats-pill");
+    const summary = $("meta-stats-summary");
+    const warning = $("meta-stats-warning");
+    if (!pill || !summary || !warning) return;
+
+    const info = metaStats || {};
+    if (!info.loaded) {
+      pill.className = "pill pill-muted";
+      pill.textContent = t("meta.status_empty");
+      summary.textContent = t("meta.summary_empty");
+      warning.hidden = true;
+      return;
+    }
+
+    const isStale =
+      typeof info.age_hours === "number" && Number.isFinite(info.age_hours) && info.age_hours > 168;
+    pill.className = `pill ${isStale ? "pill-warn" : "pill-ok"}`;
+    pill.textContent = isStale ? t("meta.status_stale") : t("meta.status_loaded");
+    summary.textContent = t("meta.summary_loaded", {
+      updated: formatMetaUpdatedAt(info.updated_at),
+      runs: fmtNlInt(info.total_runs),
+      age: formatMetaAge(info.age_hours),
+    });
+    warning.hidden = !isStale;
   }
 
   function renderBuilds(data) {
@@ -1781,6 +1859,7 @@
     renderPlan(data);
     renderOffers(data);
     renderBoard(data);
+    renderMetaStats(data.meta_stats);
     renderBuilds(data);
     renderCombatLog(data);
     if ($("settings-dialog").open) {
@@ -2340,6 +2419,64 @@
         renderAll(data);
       } catch (err) {
         console.error(t("dash.lang_switch_failed"), err);
+      }
+    });
+  }
+
+  // Meta-statistieken importeren (HOME-247)
+  const importMetaBtn = $("btn-import-meta-stats");
+  const importMetaFile = $("meta-stats-file");
+  const importMetaFeedback = $("meta-stats-feedback");
+  if (importMetaBtn && importMetaFile) {
+    importMetaBtn.addEventListener("click", () => {
+      importMetaFile.click();
+    });
+    importMetaFile.addEventListener("change", async () => {
+      const file = importMetaFile.files && importMetaFile.files[0];
+      if (!file) return;
+      importMetaBtn.disabled = true;
+      importMetaBtn.textContent = t("meta.btn_importing");
+      if (importMetaFeedback) {
+        importMetaFeedback.hidden = true;
+        importMetaFeedback.classList.remove("is-error", "is-ok");
+      }
+      try {
+        const form = new FormData();
+        form.append("file", file);
+        const res = await fetch("/api/meta-stats/import", { method: "POST", body: form });
+        let body = null;
+        try {
+          body = await res.json();
+        } catch (_) {}
+        if (!res.ok) {
+          const reason = (body && body.detail) || `HTTP ${res.status}`;
+          throw new Error(reason);
+        }
+        renderMetaStats(body);
+        if (latestData) {
+          latestData = { ...latestData, meta_stats: body };
+        }
+        if (importMetaFeedback) {
+          importMetaFeedback.setAttribute("role", "status");
+          importMetaFeedback.textContent = t("meta.import_success", {
+            runs: fmtNlInt(body && body.total_runs),
+          });
+          importMetaFeedback.classList.add("is-ok");
+          importMetaFeedback.hidden = false;
+        }
+      } catch (err) {
+        if (importMetaFeedback) {
+          importMetaFeedback.setAttribute("role", "alert");
+          importMetaFeedback.textContent = t("meta.import_failed", {
+            reason: err && err.message ? err.message : String(err),
+          });
+          importMetaFeedback.classList.add("is-error");
+          importMetaFeedback.hidden = false;
+        }
+      } finally {
+        importMetaBtn.disabled = false;
+        importMetaBtn.textContent = t("meta.btn_import");
+        importMetaFile.value = "";
       }
     });
   }
