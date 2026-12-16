@@ -166,6 +166,33 @@
     return inner ? `<div class="sim-metrics">${inner}</div>` : "";
   }
 
+  // HOME-247: Nederlandse getalnotatie en compacte bazaardb meta-badge
+  function fmtNlDecimal(n, digits = 1) {
+    return Number(n || 0).toLocaleString("nl-NL", {
+      minimumFractionDigits: digits,
+      maximumFractionDigits: digits,
+    });
+  }
+
+  function fmtNlInt(n) {
+    return Math.round(Number(n || 0)).toLocaleString("nl-NL");
+  }
+
+  function metaBadgeHtml(meta) {
+    if (!meta || typeof meta.delta !== "number" || !Number.isFinite(meta.delta)) return "";
+    const rounded = Math.round(meta.delta * 10) / 10;
+    const norm = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
+    const cls = norm > 0 ? "meta-pos" : norm < 0 ? "meta-neg" : "meta-flat";
+    const label = `${norm > 0 ? "+" : ""}${fmtNlDecimal(norm, 1)}`;
+    const wins = fmtNlDecimal(meta.wins_avg, 1);
+    const runs = fmtNlInt(meta.runs);
+    const hasTen = typeof meta.ten_win_rate === "number" && Number.isFinite(meta.ten_win_rate);
+    const tooltip = hasTen
+      ? t("meta.badge_tooltip", { wins, ten_win: Math.round(meta.ten_win_rate * 100), runs })
+      : t("meta.badge_tooltip_no_ten", { wins, runs });
+    return `<span class="meta-badge ${cls}" title="${escapeHtml(tooltip)}">${escapeHtml(label)}</span>`;
+  }
+
   // HOME-215: genummerd stappenplan (compacte stijl HOME-203, inklapbaar na stap 3, gekoppeld aan markeringen).
   function formatPlanDelta(delta) {
     if (typeof delta !== "number" || !Number.isFinite(delta)) return null;
@@ -724,7 +751,7 @@
                 <img class="card-art skill" src="/api/skill-icons/${encodeURIComponent(s.template_id)}" alt="">
                 <div class="card-title-wrap">
                   <div class="card-title">#${s.rank} ${escapeHtml(s.title)}</div>
-                  <div class="card-meta">${escapeHtml(s.starting_tier || "Bronze")}${s.synergy_delta > 0 ? escapeHtml(t("ov.board_delta_short", { delta: s.synergy_delta })) : ""}</div>
+                  <div class="card-meta">${escapeHtml(s.starting_tier || "Bronze")}${s.synergy_delta > 0 ? escapeHtml(t("ov.board_delta_short", { delta: s.synergy_delta })) : ""}${metaBadgeHtml(s.meta)}</div>
                 </div>
               </div>
               <span class="verdict-pill ${verdictClass(s.verdict)}">${escapeHtml(s.verdict)}</span>
@@ -758,7 +785,7 @@
                 <img class="card-art slots-${r.slots || 1}" src="/api/icons/${encodeURIComponent(r.template_id)}?v=3" alt="">
                 <div class="card-title-wrap">
                   <div class="card-title">#${r.rank} ${escapeHtml(r.title)}</div>
-                  <div class="card-meta">${enchBadgeHtml(r.enchantment)}${escapeHtml(r.size)} (${r.slots}s)${escapeHtml(deltaTxt)}</div>
+                  <div class="card-meta">${enchBadgeHtml(r.enchantment)}${escapeHtml(r.size)} (${r.slots}s)${escapeHtml(deltaTxt)}${metaBadgeHtml(r.meta)}</div>
                 </div>
               </div>
               <span class="verdict-pill ${verdictClass(r.verdict)}">${escapeHtml(r.verdict)}</span>

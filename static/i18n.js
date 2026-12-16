@@ -240,6 +240,28 @@
       "Nog geen meta builds geladen. Klik op '🔄 Meta Builds' om op te halen.",
     "dash.open_build": "Open build ↗",
 
+    // Meta-statistieken (bazaardb) (HOME-247)
+    "meta.heading": "Meta-statistieken (bazaardb)",
+    "meta.status_loaded": "Geladen",
+    "meta.status_stale": "Verouderd (> 7 dagen)",
+    "meta.status_empty": "Niet geladen",
+    "meta.summary_loaded": "Bijgewerkt op {updated} · {runs} runs · ouderdom {age}",
+    "meta.summary_empty": "Nog geen meta-stats.json geïmporteerd.",
+    "meta.stale_warning":
+      "Let op: deze meta-statistieken zijn ouder dan 7 dagen — importeer een recenter bestand.",
+    "meta.btn_import": "Importeer meta-stats",
+    "meta.btn_importing": "Importeren…",
+    "meta.how_to_html":
+      "Open <a href=\"https://bazaardb.gg/run/meta\" target=\"_blank\" rel=\"noopener\">bazaardb.gg/run/meta</a>, F12 → Netwerk → <code>meta-stats</code> → Response opslaan als .json",
+    "meta.import_success": "Meta-statistieken geïmporteerd ({runs} runs).",
+    "meta.import_failed": "Importeren mislukt: {reason}",
+    "meta.age_lt_hour": "< 1 uur",
+    "meta.age_hours": "{hours} uur",
+    "meta.age_days": "{days} dagen",
+    "meta.age_unknown": "onbekend",
+    "meta.badge_tooltip": "Gem. {wins} wins · 10-win {ten_win}% · {runs} runs",
+    "meta.badge_tooltip_no_ten": "Gem. {wins} wins · {runs} runs",
+
     // Dashboard section 4: Combat Log
     "dash.combat_heading": "4. Gevechtslog & Match Statistieken",
     "dash.combat_meta_init":
@@ -649,6 +671,28 @@
     "dash.builds_meta_cached": "Source: bazaar-builds.net · {count} builds cached ({fetched})",
     "dash.builds_empty": "No meta builds loaded yet. Click '🔄 Meta Builds' to fetch.",
     "dash.open_build": "Open build ↗",
+
+    // Meta statistics (bazaardb) (HOME-247)
+    "meta.heading": "Meta statistics (bazaardb)",
+    "meta.status_loaded": "Loaded",
+    "meta.status_stale": "Stale (> 7 days)",
+    "meta.status_empty": "Not loaded",
+    "meta.summary_loaded": "Updated {updated} · {runs} runs · age {age}",
+    "meta.summary_empty": "No meta-stats.json imported yet.",
+    "meta.stale_warning":
+      "Warning: these meta statistics are older than 7 days — import a newer file.",
+    "meta.btn_import": "Import meta-stats",
+    "meta.btn_importing": "Importing…",
+    "meta.how_to_html":
+      "Open <a href=\"https://bazaardb.gg/run/meta\" target=\"_blank\" rel=\"noopener\">bazaardb.gg/run/meta</a>, F12 → Network → <code>meta-stats</code> → Save response as .json",
+    "meta.import_success": "Meta statistics imported ({runs} runs).",
+    "meta.import_failed": "Import failed: {reason}",
+    "meta.age_lt_hour": "< 1 hour",
+    "meta.age_hours": "{hours} hours",
+    "meta.age_days": "{days} days",
+    "meta.age_unknown": "unknown",
+    "meta.badge_tooltip": "Avg. {wins} wins · 10-win {ten_win}% · {runs} runs",
+    "meta.badge_tooltip_no_ten": "Avg. {wins} wins · {runs} runs",
 
     // Dashboard section 4: Combat Log
     "dash.combat_heading": "4. Combat Log & Match Statistics",

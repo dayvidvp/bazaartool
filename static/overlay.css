@@ -1763,3 +1763,29 @@ body {
   outline-color: var(--accent, #5ea1ff);
   box-shadow: 0 0 0 3px rgba(94, 161, 255, 0.28);
 }
+
+/* HOME-247: compacte bazaardb meta-badge */
+.meta-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1.45;
+  vertical-align: middle;
+  cursor: help;
+}
+.meta-badge.meta-pos {
+  color: var(--good);
+  background: rgba(63, 209, 122, 0.14);
+}
+.meta-badge.meta-neg {
+  color: var(--bad);
+  background: rgba(242, 109, 120, 0.14);
+}
+.meta-badge.meta-flat {
+  color: var(--muted);
+  background: var(--surface-alt);
+}
