@@ -316,6 +316,7 @@ class AppContext:
                 day=inp["day"],
                 health=inp["health"],
                 hero=hero,
+                meta_stats=self.meta_stats,
             )
         self._last_optimization = (
             opt_key,
@@ -337,13 +338,14 @@ class AppContext:
                     slot_effects,
                     day=inp["day"],
                     health=inp["health"],
+                    meta_stats=self.meta_stats,
                 )
                 if inp["offered_items"] or inp["offered_skills"]
                 else None
             )
         with self._part("matched_builds"):
             matched_builds = match_meta_builds(
-                hero, owned, builds, limit=8, gamedata=self.gamedata
+                hero, owned, builds, limit=8, gamedata=self.gamedata, meta_stats=self.meta_stats
             )
         with self._part("offers"):
             offer_recs = recommend_offers(
@@ -358,6 +360,7 @@ class AppContext:
                 baseline=baseline,
                 day=inp["day"],
                 health=inp["health"],
+                meta_stats=self.meta_stats,
             )
         with self._part("skills"):
             skill_recs = recommend_skills(
@@ -372,6 +375,7 @@ class AppContext:
                 baseline=baseline,
                 day=inp["day"],
                 health=inp["health"],
+                meta_stats=self.meta_stats,
             )
         return {
             "optimization": optimization,
@@ -442,6 +446,7 @@ class AppContext:
                 active_skills=inp["skills"],
                 day=inp["day"],
                 player=inp["player"],
+                meta_stats=self.meta_stats,
             )
         sim_eval.raise_if_cancelled()
         empty = self._empty_recommendations() if fast else None
@@ -464,6 +469,7 @@ class AppContext:
                     day=inp["day"],
                     gold=inp["gold"],
                     health=inp["health"],
+                    meta_stats=self.meta_stats,
                 )
         with self._part("upgrade_advice"):
             upgrade_advice = build_upgrade_advice(
