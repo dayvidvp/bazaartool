@@ -39,6 +39,7 @@ from .gamedata import GameData
 from .hotkeys import HotkeyListener
 from .i18n import SUPPORTED_LANGUAGES, set_language, t, tr
 from .icon_extractor import IconExtractor
+from .meta_stats import MetaStatsError, MetaStatsStore
 from .icon_worker import prefetch_in_subprocess
 from .log_watcher import LogWatcher, RunState, min_slots_for_socket_span
 from .mono_manager import MonoCaptureManager, is_frida_available, status_label
@@ -150,6 +151,7 @@ class AppContext:
         self.gamedata = GameData(GAME_DATA_DB)
         self.state = RunState(self.gamedata)
         self.builds_store = BuildsStore(self.gamedata)
+        self.meta_stats = MetaStatsStore()
         self.icon_extractor = IconExtractor(
             self.gamedata, BAZAAR_DATA_DIR, ICONS_DIR, extract_in_process=False
         )
@@ -259,6 +261,7 @@ class AppContext:
                 inp["offered_items"],
                 inp["offered_skills"],
                 (id(builds), len(builds), self.builds_store.fetched_at),
+                self.meta_stats.fingerprint,  # een import geeft een herberekening (HOME-245)
                 inp["day"],
                 inp["health"],
             )
@@ -569,15 +572,28 @@ class AppContext:
         recs = await asyncio.to_thread(self._recommendations, self._recommendation_inputs())
         return self._build_payload(recs)
 
+    def _with_meta(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Kopie van aangeboden items/skills met ``meta`` (bazaardb-statistiek) of ``None``."""
+        hero = self.state.hero
+        out: list[dict[str, Any]] = []
+        for e in entries or []:
+            tid = e.get("template_id") if isinstance(e, dict) else None
+            out.append({**e, "meta": self.meta_stats.card_meta(hero, tid) if tid else None})
+        return out
+
     def _build_payload(self, recs: dict[str, Any], sim_pending: bool = False) -> dict[str, Any]:
         set_language(self.language)
+        state_dict = self.state.to_dict()
+        for key in ("offered_items", "offered_skills"):
+            if isinstance(state_dict.get(key), list):
+                state_dict[key] = self._with_meta(state_dict[key])
         return {
             "sim_pending": sim_pending,
             "language": self.language,
-            "state": self.state.to_dict(),
+            "state": state_dict,
             "optimization": recs["optimization"],
-            "recommendations": recs["recommendations"],
-            "skill_recommendations": recs["skill_recommendations"],
+            "recommendations": self._with_meta(recs["recommendations"]),
+            "skill_recommendations": self._with_meta(recs["skill_recommendations"]),
             "encounter_recommendations": recs["encounter_recommendations"],
             "purchase_plan": recs.get("purchase_plan", {}),
             "plan": recs.get("plan", []),
@@ -586,6 +602,7 @@ class AppContext:
             "combat": self.state.combat_summary(),
             "hover_scan_active": bool(self.hover_ctrl and self.hover_ctrl.active),
             "builds_meta": self.builds_store.meta_info(),
+            "meta_stats": self.meta_stats.info(),
             "ocr_debug": {
                 "last_scan_info": self.scanner.last_scan_info,
                 "raw_lines": self.scanner.last_raw_lines,
@@ -973,6 +990,7 @@ async def lifespan(app: FastAPI):
     global ctx
     ctx = AppContext()
     ctx.builds_store.load_cache()
+    ctx.meta_stats.load()
     ctx.ocr_worker.start()
 
     ctx.log_watcher = LogWatcher(
@@ -1683,6 +1701,48 @@ async def api_refresh_builds() -> JSONResponse:
     res = await c.builds_store.refresh()
     await c.broadcast_state()
     return JSONResponse(res)
+
+
+META_STATS_MAX_BYTES = 64 * 1024 * 1024
+
+
+def _extract_upload(body: bytes, content_type: str) -> bytes:
+    """JSON-body zelf, of het eerste bestand uit een multipart-upload (zonder extra afhankelijkheid)."""
+    if "multipart/form-data" not in content_type.lower():
+        return body
+    from email.parser import BytesParser
+    from email.policy import HTTP
+
+    msg = BytesParser(policy=HTTP).parsebytes(
+        b"Content-Type: " + content_type.encode("latin-1") + b"\r\nMIME-Version: 1.0\r\n\r\n" + body
+    )
+    for part in msg.iter_parts():
+        if part.get_filename() or part.get_content_type() == "application/json":
+            payload = part.get_payload(decode=True)
+            if payload:
+                return payload
+    raise MetaStatsError("geen bestand gevonden in de upload")
+
+
+@app.get("/api/meta-stats")
+async def api_meta_stats() -> dict[str, Any]:
+    return get_ctx().meta_stats.info()
+
+
+@app.post("/api/meta-stats/import")
+async def api_meta_stats_import(request: Request) -> JSONResponse:
+    """Importeert ``meta-stats.json`` (multipart-upload of JSON-body) en herberekent alles."""
+    c = get_ctx()
+    body = await request.body()
+    if len(body) > META_STATS_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Bestand is te groot")
+    try:
+        raw = _extract_upload(body, request.headers.get("content-type", ""))
+        info = await asyncio.to_thread(c.meta_stats.import_json, raw)
+    except MetaStatsError as exc:
+        raise HTTPException(status_code=400, detail=f"Ongeldig meta-stats-bestand: {exc}") from exc
+    c.schedule_broadcast()
+    return JSONResponse(info)
 
 
 DIAG_CLIENT_MAX_BYTES = 4096
