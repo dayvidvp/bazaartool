@@ -3571,6 +3571,25 @@ def recommend_encounters(
             else:
                 score -= 22.0
                 reasons.insert(0, tr("enc.no_transform_target"))
+        elif (en_spec := parse_enchant_spec(enc.title, enc.description)) is not None:
+            upg_spec = en_spec
+            upg_recs = recommend_enchants(
+                hero_clean, owned_items, builds, gamedata, spec=en_spec, skills=active_skills
+            )
+            if upg_recs:
+                top_e = upg_recs[0]
+                reasons.insert(
+                    0,
+                    tr(
+                        "enc.best_enchant_target",
+                        title=top_e["title"],
+                        enchantment=en_spec["enchantment"] or "?",
+                    ),
+                )
+                score += 16.0 if top_e["score"] >= 55 else 4.0
+            else:
+                score -= 12.0
+                reasons.insert(0, tr("enc.no_enchant_target"))
         elif enc.is_upgrade_or_enchant:
             if low_tier_combat >= 2:
                 score += 24.0 if day >= 5 else 18.0
@@ -3901,6 +3920,125 @@ def recommend_transforms(
     return results
 
 
+_ENCHANT_SPEC_RE = re.compile(r"\benchant\b[^.]*?\bwith\s+([a-z]+)\b")
+
+
+def parse_enchant_spec(title: str, description: str) -> dict[str, Any] | None:
+    """Herken enchant-pedestals ('Enchant an item with Toxic') en geef het gevraagde enchantment."""
+    text = f"{title or ''} {description or ''}".lower()
+    m = _ENCHANT_SPEC_RE.search(text)
+    ench = normalize_enchantment(m.group(1)) if m else ""
+    if not ench:
+        # "Enchant an item" (bv. The Artist): willekeurige enchantment
+        if not re.search(r"\benchant an? item\b", text):
+            return None
+    return {
+        "mode": "enchant",
+        "enchantment": ench,
+        "allowed_tiers": ["Bronze", "Silver", "Gold", "Diamond", "Legendary"],
+        "required_tags": [],
+        "required_hero": "",
+        "requires_no_cooldown": False,
+        "is_leftmost": False,
+        "label": tr("spec.enchant", enchantment=ench) if ench else tr("spec.enchant_random"),
+    }
+
+
+def recommend_enchants(
+    hero: str,
+    owned_items: list[OwnedItem],
+    builds: list[dict[str, Any]],
+    gamedata: GameData,
+    *,
+    spec: dict[str, Any],
+    skills: list[SkillCard] | None = None,
+) -> list[dict[str, Any]]:
+    """Rangschik bezeten items als doelwit voor een enchantment (alleen items zonder enchantment die het kunnen krijgen)."""
+    ench = str(spec.get("enchantment") or "")
+    hero_clean = (hero or "").strip()
+    hero_builds = [
+        b
+        for b in builds
+        if not hero_clean or b.get("hero", "").lower() == hero_clean.lower()
+    ]
+    meta_counts = _build_meta_counts(hero_builds)
+    owned_ids = {it.template_id for it in owned_items}
+    in_progress_builds = [
+        b for b in hero_builds if any(tid in owned_ids for tid in (b.get("item_ids") or []))
+    ]
+
+    results: list[dict[str, Any]] = []
+    for it in owned_items:
+        if it.section not in ("Player", "Storage") or it.enchantment:
+            continue
+        base = gamedata.get_effective_item(it.template_id, "")
+        if not base or base.active_enchantment or not base.enchantments:
+            continue
+        if ench and ench not in base.enchantments:
+            continue
+        # willekeurig: gemiddelde over de enchantments die dit item kan krijgen
+        options = [ench] if ench else sorted(base.enchantments)
+        reasons: list[str] = []
+        avg_pts = sum(_enchantment_points(e, base) for e in options) / len(options)
+        raw = 20.0 + avg_pts * 2.5
+        reasons.append(
+            tr("enchant.gain", enchantment=ench) if ench else tr("enchant.gain_random")
+        )
+
+        if it.section == "Player":
+            raw += 14.0
+            reasons.append(tr("upgrade.on_board"))
+        else:
+            raw -= 4.0
+            reasons.append(tr("upgrade.in_stash"))
+
+        in_prog = [b for b in in_progress_builds if it.template_id in (b.get("item_ids") or [])]
+        meta_hits = [b for b in hero_builds if it.template_id in (b.get("item_ids") or [])]
+        if in_prog:
+            raw += min(16.0, 8.0 + len(in_prog) * 3.0)
+            b_name = in_prog[0].get("archetype") or in_prog[0].get("title") or "Meta Build"
+            reasons.append(tr("upgrade.core", build=b_name))
+        elif meta_hits:
+            raw += min(8.0, len(meta_hits) * 2.0)
+            reasons.append(tr("transform.used_in", count=len(meta_hits)))
+        if not base.is_combat_item:
+            raw -= 15.0
+            reasons.append(tr("upgrade.economy"))
+
+        results.append(
+            {
+                "mode": "enchant",
+                "instance_id": it.instance_id,
+                "template_id": it.template_id,
+                "title": base.title,
+                "size": base.size,
+                "slots": base.slots,
+                "section": it.section,
+                "current_tier": it.tier,
+                "next_tier": it.tier,
+                "enchantment": it.enchantment,
+                "new_enchantment": ench or "?",
+                "stat_changes": [],
+                "move_leftmost_hint": False,
+                "score": max(0, min(100, round(raw))),
+                "reasons": list(dict.fromkeys(reasons))[:4],
+            }
+        )
+
+    results.sort(key=lambda r: (-r["score"], 0 if r["section"] == "Player" else 1, r["title"]))
+    for rank, r in enumerate(results, start=1):
+        r["rank"] = rank
+        if r["score"] >= 72:
+            _set_verdict(r, "verdict.best_target", "best")
+        elif r["score"] >= 55:
+            _set_verdict(r, "verdict.good_target", "strong")
+        elif r["score"] >= 40:
+            _set_verdict(r, "verdict.doubtful_target", "situational")
+        else:
+            _set_verdict(r, "verdict.low_priority", "skip")
+    return results
+
+
 def _compute_tier_stat_changes(
     card: CardItem, cur_tier: str, next_tier: str
 ) -> tuple[list[str], float]:
@@ -4205,7 +4343,11 @@ def build_upgrade_advice(
         t = str(current_encounter.get("title") or "")
         d = str(current_encounter.get("description") or "")
         ct = str(current_encounter.get("type") or "")
-        parsed = parse_upgrade_spec(t, d, ct) or parse_transform_spec(t, d)
+        parsed = (
+            parse_upgrade_spec(t, d, ct)
+            or parse_transform_spec(t, d)
+            or parse_enchant_spec(t, d)
+        )
         if parsed is not None:
             spec = parsed
             trigger_source = "pedestal"
@@ -4215,8 +4357,10 @@ def build_upgrade_advice(
     if spec is None and phase == "PedestalState":
         enc_title = str((current_encounter or {}).get("title") or "Upgrade Pedestal")
         enc_desc = str((current_encounter or {}).get("description") or "")
-        if "enchant" not in f"{enc_title} {enc_desc}".lower():
+        spec = parse_enchant_spec(enc_title, enc_desc)
+        if spec is None and "enchant" not in f"{enc_title} {enc_desc}".lower():
             spec = parse_upgrade_spec("Upgrade", "Upgrade an item")
+        if spec is not None:
             trigger_source = "pedestal"
             trigger_title = enc_title
             trigger_desc = enc_desc
@@ -4236,6 +4380,10 @@ def build_upgrade_advice(
     mode = str(spec.get("mode") or "upgrade")
     if mode == "transform":
         recs = recommend_transforms(
+            hero, owned_items, builds, gamedata, spec=spec, skills=skills
+        )
+    elif mode == "enchant":
+        recs = recommend_enchants(
             hero, owned_items, builds, gamedata, spec=spec, skills=skills
         )
     else:

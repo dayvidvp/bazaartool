@@ -9,6 +9,7 @@ De Engelse versie staat in `CHANGELOG.en.md`.
 ## [Unreleased]
 
 ### Toegevoegd
+- Enchant-pedestals (zoals Murkwood Bayou) tonen nu een advies welk item de enchantment het best kan krijgen, ook in de encounter-lijst (HOME-238).
 - In-game markeringen tonen nu een kader op de huidige plek van elk te verplaatsen item met label «NAAR PLEK n» en een stapnummer, en pijlen van de huidige plek of uit de stash naar de doelplek met hetzelfde stapnummer; de strook onder het bord toont dezelfde nummers (HOME-232).
 
 ### Gewijzigd

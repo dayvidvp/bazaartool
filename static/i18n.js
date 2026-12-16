@@ -144,6 +144,8 @@
     "dash.btn_move_to_board": "↑ Zet op bord",
     "dash.upgrade_default_label": "Upgrade een item",
     "dash.section_transform": "🔀 Transform-Advies",
+    "dash.section_enchant": "✨ Enchant-Advies",
+    "dash.best_enchant_target": "✨ Beste enchant-doelwit: {title} ({enchantment})",
     "dash.section_upgrade": "⚒️ Upgrade-Advies",
     "dash.upgrade_leftmost_html":
       "↔️ <strong>Let op:</strong> zet het gekozen item eerst helemaal links op je bord vóór je de {action} activeert.",
@@ -346,6 +348,7 @@
     "ov.section_event_choices": "Event-keuzes",
     "ov.section_shops_encounters": "Shops & Encounters",
     "ov.transform_tip_html": "🔀 Transform-tip: <strong>{title}</strong> ({tier})",
+    "ov.enchant_tip_html": "✨ Enchant-tip: <strong>{title}</strong> ({enchantment})",
     "ov.upgrade_tip_html": "⚒️ Upgrade-tip: <strong>{title}</strong> ({from} → {to})",
     "ov.section_offered_skills": "Aangeboden Skills",
     "ov.section_offered_items": "Aangeboden Items",
@@ -552,6 +555,8 @@
     "dash.btn_move_to_board": "↑ Move to board",
     "dash.upgrade_default_label": "Upgrade an item",
     "dash.section_transform": "🔀 Transform Advice",
+    "dash.section_enchant": "✨ Enchant Advice",
+    "dash.best_enchant_target": "✨ Best enchant target: {title} ({enchantment})",
     "dash.section_upgrade": "⚒️ Upgrade Advice",
     "dash.upgrade_leftmost_html":
       "↔️ <strong>Note:</strong> place the chosen item on the leftmost slot of your board before activating the {action}.",
@@ -751,6 +756,7 @@
     "ov.section_event_choices": "Event Choices",
     "ov.section_shops_encounters": "Shops & Encounters",
     "ov.transform_tip_html": "🔀 Transform tip: <strong>{title}</strong> ({tier})",
+    "ov.enchant_tip_html": "✨ Enchant tip: <strong>{title}</strong> ({enchantment})",
     "ov.upgrade_tip_html": "⚒️ Upgrade tip: <strong>{title}</strong> ({from} → {to})",
     "ov.section_offered_skills": "Offered Skills",
     "ov.section_offered_items": "Offered Items",
