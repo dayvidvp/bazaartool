@@ -187,9 +187,12 @@ class AppContext:
         # Aanbevelingencache (HOME-186): ``_core`` = optimizer-werk, ``_recs`` = volledig blok.
         self._core: tuple[str, dict[str, Any]] | None = None
         self._recs: tuple[str, dict[str, Any]] | None = None
+        # Snelle fase (HOME-241): heuristische recs zonder sim, tot de volledige klaar zijn.
+        self._fast_recs: tuple[str, dict[str, Any]] | None = None
         self._recs_lock = threading.Lock()
         self._send_lock = asyncio.Lock()
         self._refresh_task: asyncio.Task[Any] | None = None
+        self.last_fast_ms = 0.0
         self._wanted_key: str | None = None  # cachesleutel van de actuele state (HOME-237)
         self.last_recompute_ms: float = 0.0
 
@@ -349,6 +352,23 @@ class AppContext:
             "_baseline": baseline,
         }
 
+    def _fast_recommendations(self, inp: dict[str, Any]) -> None:
+        """Snelle fase (HOME-241): recs zonder simulatie, cancelbaar; resultaat in ``_fast_recs``."""
+        with self._recs_lock:
+            if self._recs is not None and self._recs[0] == inp["key"]:
+                return
+            if self._fast_recs is not None and self._fast_recs[0] == inp["key"]:
+                return
+            key = inp["key"]
+            sim_eval.set_cancel_check(lambda: self._wanted_key != key)
+            sim_eval.set_skip_sim(True)
+            try:
+                sim_eval.raise_if_cancelled()
+                self._recommendations_locked(inp, fast=True)
+            finally:
+                sim_eval.set_skip_sim(False)
+                sim_eval.set_cancel_check(None)
+
     def _recommendations(self, inp: dict[str, Any], cancellable: bool = False) -> dict[str, Any]:
         """Aanbevelingen voor ``inp``, uit de cache als de invoer niet veranderd is.
 
@@ -370,12 +390,16 @@ class AppContext:
                     sim_eval.set_cancel_check(None)
             return self._recommendations_locked(inp)
 
-    def _recommendations_locked(self, inp: dict[str, Any]) -> dict[str, Any]:
+    def _recommendations_locked(self, inp: dict[str, Any], fast: bool = False) -> dict[str, Any]:
         t0 = time.perf_counter()
         set_language(inp["language"])
-        if self._core is None or self._core[0] != inp["core_key"]:
+        if self._core is not None and self._core[0] == inp["core_key"]:
+            core = self._core[1]
+        elif fast:
+            core = self._compute_core(inp)  # zonder sim: niet als volledige core bewaren
+        else:
             self._core = (inp["core_key"], self._compute_core(inp))
-        core = self._core[1]
+            core = self._core[1]
         sim_eval.raise_if_cancelled()
         encounter_recommendations = recommend_encounters(
             inp["hero"],
@@ -389,7 +413,9 @@ class AppContext:
             player=inp["player"],
         )
         sim_eval.raise_if_cancelled()
-        purchase_plan = build_purchase_plan(
+        empty = self._empty_recommendations() if fast else None
+        # Snelle fase: aankoopplan en stappenplan (duur) volgen pas in de volledige pass.
+        purchase_plan = empty["purchase_plan"] if fast else build_purchase_plan(
             inp["hero"],
             inp["owned"],
             inp["offered_items"],
@@ -422,6 +448,11 @@ class AppContext:
             "purchase_plan": purchase_plan,
         }
         sim_eval.raise_if_cancelled()
+        if fast:
+            recs["plan"] = []
+            self._fast_recs = (inp["key"], recs)
+            self.last_fast_ms = (time.perf_counter() - t0) * 1000.0
+            return recs
         try:
             plan_state = {
                 "hero": inp["hero"],
@@ -452,6 +483,7 @@ class AppContext:
             logger.exception("Kon stappenplan niet opbouwen")
             recs["plan"] = []
         self._recs = (inp["key"], recs)
+        self._fast_recs = None
         self.last_recompute_ms = (time.perf_counter() - t0) * 1000.0
         return recs
 
@@ -488,9 +520,10 @@ class AppContext:
         recs = await asyncio.to_thread(self._recommendations, self._recommendation_inputs())
         return self._build_payload(recs)
 
-    def _build_payload(self, recs: dict[str, Any]) -> dict[str, Any]:
+    def _build_payload(self, recs: dict[str, Any], sim_pending: bool = False) -> dict[str, Any]:
         set_language(self.language)
         return {
+            "sim_pending": sim_pending,
             "language": self.language,
             "state": self.state.to_dict(),
             "optimization": recs["optimization"],
@@ -555,6 +588,7 @@ class AppContext:
             "payload_ms": round(self.last_payload_ms, 1),
             "payload_bytes": self.last_payload_bytes,
             "recompute_ms": round(self.last_recompute_ms, 1),
+            "fast_ms": round(self.last_fast_ms, 1),
             "mono_state": mm.state if mm else "disabled",
             "mono_hooked": mm.hooked_count if mm else 0,
             "mono_live": bool(mm and mm.is_live()),
@@ -650,8 +684,15 @@ class AppContext:
             inp = self._recommendation_inputs()
             self._wanted_key = inp["key"]
             cached = self._recs
-            recs = cached[1] if cached else self._empty_recommendations()
-            payload = await asyncio.to_thread(self._build_payload, recs)
+            fast = self._fast_recs
+            if cached is not None and cached[0] == inp["key"]:
+                recs = cached[1]
+            elif fast is not None and fast[0] == inp["key"]:
+                recs = fast[1]  # snelle fase: opties zonder winstkansen
+            else:
+                recs = cached[1] if cached else self._empty_recommendations()
+            pending = not (cached is not None and cached[0] == inp["key"])
+            payload = await asyncio.to_thread(self._build_payload, recs, pending)
             self.last_payload_ms = (time.perf_counter() - t0) * 1000.0
             # Eén keer serialiseren (zelfde formaat als WebSocket.send_json) i.p.v. per client.
             text = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
@@ -677,6 +718,10 @@ class AppContext:
         inp = self._recommendation_inputs()
         self._wanted_key = inp["key"]
         try:
+            if self._recs is None or self._recs[0] != inp["key"]:
+                await asyncio.to_thread(self._fast_recommendations, inp)
+                if self._fast_recs is not None and self._fast_recs[0] == inp["key"]:
+                    await self.broadcast_state()  # opties meteen tonen; winstkansen volgen
             await asyncio.to_thread(self._recommendations, inp, True)
         except sim_eval.Cancelled:
             pass  # state is intussen veranderd: direct opnieuw met de actuele state

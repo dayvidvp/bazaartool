@@ -49,6 +49,18 @@ def raise_if_cancelled() -> None:
         raise Cancelled()
 
 
+def set_skip_sim(skip: bool) -> None:
+    """Snelle fase (HOME-241): ``evaluate_board`` simuleert niet en geeft ``win_chance=None``.
+
+    Per thread; gecachete volledige resultaten worden nog wel gebruikt.
+    """
+    _cancel_local.skip = bool(skip)
+
+
+def skip_sim() -> bool:
+    return bool(getattr(_cancel_local, "skip", False))
+
+
 _CACHE: "OrderedDict[tuple, BoardEval]" = OrderedDict()
 _OPPONENT_CACHE: "weakref.WeakKeyDictionary[Any, dict[str, CombatantSpec]]" = weakref.WeakKeyDictionary()
 
@@ -192,6 +204,8 @@ def evaluate_board(
     hit = _cache_get(key)
     if hit is not None:
         return BoardEval(**{**hit.__dict__, "cached": True, "elapsed_ms": 0.0})
+    if skip_sim():
+        return BoardEval(win_chance=None, day=int(day), unsupported_effects=dict(player.unsupported))
 
     results: list[OpponentResult] = []
     unsupported: dict[str, int] = dict(player.unsupported)

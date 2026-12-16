@@ -193,7 +193,9 @@ class TestPayloadCache(unittest.TestCase):
             return ws
 
         ws = asyncio.run(scenario())
-        self.assertEqual(len(ws.sent), 3)
+        # begin, nieuwe snapshot, snelle fase (opties zonder winstkansen), volledige fase
+        self.assertGreaterEqual(len(ws.sent), 3)
+        self.assertFalse(ws.sent[-1]["sim_pending"])
         self.assertEqual(set(ws.sent[0]), set(ws.sent[-1]))
         self.assertTrue(ws.sent[-1]["recommendations"])
         self.assertIsNone(ctx._refresh_task)

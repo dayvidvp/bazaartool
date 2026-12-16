@@ -519,6 +519,7 @@
     pill.textContent = label;
 
     const hourTxt = st.hour ? ` · ${t("common.hour_short", { hour: st.hour })}` : "";
+    $("hud-sim-pending").hidden = !data.sim_pending;
     $("hud-day").textContent = `${t("common.day", { day: st.day || 1 })}${hourTxt}`;
 
     const boardUsed = (st.board || []).reduce((acc, it) => acc + (it.slots || 1), 0);

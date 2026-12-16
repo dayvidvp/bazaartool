@@ -13,6 +13,7 @@ De Engelse versie staat in `CHANGELOG.en.md`.
 - In-game markeringen tonen nu een kader op de huidige plek van elk te verplaatsen item met label «NAAR PLEK n» en een stapnummer, en pijlen van de huidige plek of uit de stash naar de doelplek met hetzelfde stapnummer; de strook onder het bord toont dezelfde nummers (HOME-232).
 
 ### Gewijzigd
+- Aanbevelingen verschijnen nu meteen in een snelle fase zonder winstkansen (aanduiding «berekenen…»); de gesimuleerde winstkansen, het aankoopplan en het stappenplan volgen in een tweede push. Het aantal gesimuleerde bordvolgordes is instelbaar via `BAZAAR_SIM_TOPN` (standaard 3) (HOME-241).
 - Verouderde herberekening van aanbevelingen wordt afgebroken zodra de state verandert, zodat na een snel vervolg-event niet eerst het oude resultaat wordt afgemaakt (HOME-237).
 - De markeringlaag over het spel wordt getekend met anti-aliasing, afgeronde kaders, doorschijnende vlakken en schaduw in de stijl van de app (HOME-232).
 - De bordmarkeringen tonen alleen de echte verplaatsing: items die enkel opschuiven doordat er iets bijkomt of weggaat, schuiven vanzelf mee en krijgen geen kader, stapnummer of `van>naar`, maar «schuift mee» in de planstrook (HOME-239).

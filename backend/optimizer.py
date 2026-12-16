@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import heapq
 import itertools
 import random
@@ -51,7 +52,7 @@ HYSTERESIS_REL_DELTA: float = 0.03
 # Simulatie (HOME-208): de bordvolgorde, offers en het aankoopplan worden op
 # gesimuleerde winstkans gerangschikt. De heuristiek blijft de kandidaatgenerator,
 # tiebreaker en terugval wanneer de dekking te laag is of het budget op is.
-SIM_ORDER_CANDIDATES = 3  # top-N heuristische bordvolgordes die opnieuw gerangschikt worden
+SIM_ORDER_CANDIDATES = int(os.environ.get("BAZAAR_SIM_TOPN", "3"))  # top-N heuristische bordvolgordes die opnieuw gerangschikt worden (HOME-241: configureerbaar)
 SIM_ORDER_MARGIN = 0.02  # minimale winstkanswinst om van de heuristiek-beste volgorde af te wijken
 SIM_MIN_COVERAGE = 0.5  # minimaal aandeel gesimuleerde effecten voor een sim-score
 SIM_BOARD_BUDGET_MS = 180.0  # totaal per optimize_placement (kandidaten + huidig bord)
@@ -3393,6 +3394,8 @@ def encounter_win_chance(
     if hit is not None:
         _WIN_CACHE.move_to_end(key)
         return hit
+    if sim_eval.skip_sim():
+        return None
     res = simulate(player, from_monster(monster, gamedata), runs=WIN_SIM_RUNS, seed=1, time_budget_ms=budget_ms)
     out = res.to_dict()
     out["monster"] = monster.title
