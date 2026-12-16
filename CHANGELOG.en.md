@@ -6,6 +6,11 @@ versions follow [Semantic Versioning](https://semver.org/). The version itself
 lives in `backend/version.py`; the build number is the short git commit hash.
 The Dutch version is `CHANGELOG.md`.
 
+## [Unreleased]
+
+### Changed
+- The board markers show only real moves: items that merely shift because something is added or removed shift along automatically and get no frame, step number or `from>to`, but "shifts along" in the plan strip (HOME-239).
+
 ## [0.10.1] - 2026-12-16
 
 ### Changed
