@@ -6,16 +6,18 @@ versies volgen [Semantic Versioning](https://semver.org/lang/nl/). De versie zel
 staat in `backend/version.py`; het buildnummer is de korte git-commit-hash.
 De Engelse versie staat in `CHANGELOG.en.md`.
 
-## [0.10.1] - 2026-12-16
-
-### Gewijzigd
-- De in-game markeringen (kaders en labels voor de beste keuze en het beste bord) zijn herstijld in de stijl van de app (HOME-227).
+## [Unreleased]
 
 ### Toegevoegd
 - In-game markeringen tonen nu een kader op de huidige plek van elk te verplaatsen item met label «NAAR PLEK n» en een stapnummer, en pijlen van de huidige plek of uit de stash naar de doelplek met hetzelfde stapnummer; de strook onder het bord toont dezelfde nummers (HOME-232).
 
 ### Gewijzigd
 - De markeringlaag over het spel wordt getekend met anti-aliasing, afgeronde kaders, doorschijnende vlakken en schaduw in de stijl van de app (HOME-232).
+
+## [0.10.1] - 2026-12-16
+
+### Gewijzigd
+- De in-game markeringen (kaders en labels voor de beste keuze en het beste bord) zijn herstijld in de stijl van de app (HOME-227).
 
 ### Opgelost
 - Het beste bord en de markeringen staan nu op de juiste plek bij een bord met minder dan 10 slots, en items die blijven staan krijgen "blijft" (HOME-226).
