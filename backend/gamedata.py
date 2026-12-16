@@ -109,6 +109,17 @@ _NON_COMBAT_TRIGGERS = {
 
 _NON_COMBAT_ATTRIBUTES = {"SellPrice", "BuyPrice", "Income", "Gold"}
 
+
+def _is_non_combat_trigger(trigger: dict[str, Any]) -> bool:
+    """True als de trigger (ook binnen een TTriggerOr) nooit in een gevecht afgaat."""
+    ttype = trigger.get("$type", "")
+    if ttype in _NON_COMBAT_TRIGGERS:
+        return True
+    subs = trigger.get("Triggers")
+    if ttype == "TTriggerOr" and isinstance(subs, list) and subs:
+        return all(isinstance(t, dict) and _is_non_combat_trigger(t) for t in subs)
+    return False
+
 _PRODUCER_BY_ACTION = {
     "TActionPlayerDamage": "Damage",
     "TActionPlayerBurnApply": "Burn",
@@ -711,7 +722,7 @@ class GameData:
                 trigger_type = trigger.get("$type", "")
 
                 entry_is_combat = (
-                    trigger_type not in _NON_COMBAT_TRIGGERS
+                    not _is_non_combat_trigger(trigger)
                     and attr not in _NON_COMBAT_ATTRIBUTES
                 )
                 desc = (
@@ -1008,13 +1019,13 @@ class GameData:
                 trigger_type = trigger.get("$type", "")
 
                 entry_is_combat = True
-                if trigger_type in _NON_COMBAT_TRIGGERS:
+                if _is_non_combat_trigger(trigger):
                     entry_is_combat = False
                 elif attr in _NON_COMBAT_ATTRIBUTES:
                     entry_is_combat = False
 
                 if entry_is_combat:
-                    if section_name == "Abilities" and trigger_type and trigger_type not in _NON_COMBAT_TRIGGERS:
+                    if section_name == "Abilities" and trigger_type:
                         has_combat_effect = True
                     elif section_name == "Auras" and action_type == "TAuraActionCardModifyAttribute" and attr not in _NON_COMBAT_ATTRIBUTES:
                         has_combat_effect = True
