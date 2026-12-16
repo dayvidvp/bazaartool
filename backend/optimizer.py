@@ -3583,7 +3583,7 @@ def recommend_encounters(
                     tr(
                         "enc.best_enchant_target",
                         title=top_e["title"],
-                        enchantment=en_spec["enchantment"],
+                        enchantment=en_spec["enchantment"] or "?",
                     ),
                 )
                 score += 16.0 if top_e["score"] >= 55 else 4.0
@@ -3929,7 +3929,9 @@ def parse_enchant_spec(title: str, description: str) -> dict[str, Any] | None:
     m = _ENCHANT_SPEC_RE.search(text)
     ench = normalize_enchantment(m.group(1)) if m else ""
     if not ench:
-        return None
+        # "Enchant an item" (bv. The Artist): willekeurige enchantment
+        if not re.search(r"\benchant an? item\b", text):
+            return None
     return {
         "mode": "enchant",
         "enchantment": ench,
@@ -3938,7 +3940,7 @@ def parse_enchant_spec(title: str, description: str) -> dict[str, Any] | None:
         "required_hero": "",
         "requires_no_cooldown": False,
         "is_leftmost": False,
-        "label": tr("spec.enchant", enchantment=ench),
+        "label": tr("spec.enchant", enchantment=ench) if ench else tr("spec.enchant_random"),
     }
 
 
@@ -3970,22 +3972,18 @@ def recommend_enchants(
         if it.section not in ("Player", "Storage") or it.enchantment:
             continue
         base = gamedata.get_effective_item(it.template_id, "")
-        if not base or ench not in base.enchantments or base.active_enchantment:
+        if not base or base.active_enchantment or not base.enchantments:
             continue
-        card = gamedata.get_effective_item(it.template_id, ench) or base
+        if ench and ench not in base.enchantments:
+            continue
+        # willekeurig: gemiddelde over de enchantments die dit item kan krijgen
+        options = [ench] if ench else sorted(base.enchantments)
         reasons: list[str] = []
-        raw = 20.0 + _enchantment_points(ench, base) * 2.5
-        reasons.append(tr("enchant.gain", enchantment=ench))
-        gain = compute_item_combat_power(
-            OwnedItem(
-                instance_id=it.instance_id, template_id=it.template_id, title=it.title,
-                size=it.size, slots=it.slots, tier=it.tier, socket=it.socket,
-                section=it.section, enchantment=ench,
-            ),
-            card,
-            meta_counts,
-        ) - compute_item_combat_power(it, base, meta_counts)
-        raw += max(0.0, gain) * 0.5
+        avg_pts = sum(_enchantment_points(e, base) for e in options) / len(options)
+        raw = 20.0 + avg_pts * 2.5
+        reasons.append(
+            tr("enchant.gain", enchantment=ench) if ench else tr("enchant.gain_random")
+        )
 
         if it.section == "Player":
             raw += 14.0
@@ -4019,7 +4017,7 @@ def recommend_enchants(
                 "current_tier": it.tier,
                 "next_tier": it.tier,
                 "enchantment": it.enchantment,
-                "new_enchantment": ench,
+                "new_enchantment": ench or "?",
                 "stat_changes": [],
                 "move_leftmost_hint": False,
                 "score": max(0, min(100, round(raw))),

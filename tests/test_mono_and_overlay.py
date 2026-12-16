@@ -2026,6 +2026,25 @@ class TestMonoAndOverlay(unittest.TestCase):
         )
         self.assertTrue(adv["active"])
         self.assertEqual(adv["mode"], "enchant")
+        self.assertTrue(adv["recommendations"])
+        top = adv["recommendations"][0]
+        self.assertEqual(top["template_id"], cutlass.id)
+        self.assertEqual(top["new_enchantment"], "Toxic")
+
+        artist = next(e for e in self.gamedata.encounters_by_id.values() if e.title == "The Artist")
+        self.assertEqual(parse_enchant_spec(artist.title, artist.description)["enchantment"], "")
+        adv2 = build_upgrade_advice(
+            "Vanessa", owned, [], self.gamedata,
+            phase="PedestalState",
+            current_encounter={"title": artist.title, "description": artist.description, "type": artist.card_type},
+        )
+        self.assertEqual(adv2["mode"], "enchant")
+        self.assertTrue(adv2["recommendations"])
+
+        from backend.optimizer import recommend_encounters
+        recs = recommend_encounters("Vanessa", owned, [{"template_id": bayou.id}], [], self.gamedata, day=3)
+        bu = next(r for r in recs if r.get("title") == "Murkwood Bayou")["best_upgrade"]
+        self.assertEqual(bu["mode"], "enchant")
 
     def test_40_mandala_transform_advice(self) -> None:
         from backend.log_watcher import OwnedItem
