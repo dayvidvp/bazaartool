@@ -44,6 +44,7 @@ from .log_watcher import LogWatcher, RunState, min_slots_for_socket_span
 from .mono_manager import MonoCaptureManager, is_frida_available, status_label
 from .ocr_scanner import HoverScanController, OcrScanner, OcrWorker, list_monitors
 from .plan import build_plan
+from . import sim_eval
 from .optimizer import (
     baseline_placement,
     build_purchase_plan,
@@ -189,6 +190,7 @@ class AppContext:
         self._recs_lock = threading.Lock()
         self._send_lock = asyncio.Lock()
         self._refresh_task: asyncio.Task[Any] | None = None
+        self._wanted_key: str | None = None  # cachesleutel van de actuele state (HOME-237)
         self.last_recompute_ms: float = 0.0
 
     def _player_combatant(self) -> CombatantSpec | None:
@@ -347,92 +349,111 @@ class AppContext:
             "_baseline": baseline,
         }
 
-    def _recommendations(self, inp: dict[str, Any]) -> dict[str, Any]:
-        """Aanbevelingen voor ``inp``, uit de cache als de invoer niet veranderd is."""
+    def _recommendations(self, inp: dict[str, Any], cancellable: bool = False) -> dict[str, Any]:
+        """Aanbevelingen voor ``inp``, uit de cache als de invoer niet veranderd is.
+
+        Met ``cancellable`` breekt de berekening af (``sim_eval.Cancelled``) zodra de state
+        intussen een andere sleutel heeft (``_wanted_key``), zodat er meteen opnieuw begonnen
+        kan worden i.p.v. een verouderd resultaat af te maken (HOME-237).
+        """
         with self._recs_lock:
             cached = self._recs
             if cached is not None and cached[0] == inp["key"]:
                 return cached[1]
-            t0 = time.perf_counter()
-            set_language(inp["language"])
-            if self._core is None or self._core[0] != inp["core_key"]:
-                self._core = (inp["core_key"], self._compute_core(inp))
-            core = self._core[1]
-            encounter_recommendations = recommend_encounters(
+            if cancellable:
+                key = inp["key"]
+                sim_eval.set_cancel_check(lambda: self._wanted_key != key)
+                try:
+                    sim_eval.raise_if_cancelled()
+                    return self._recommendations_locked(inp)
+                finally:
+                    sim_eval.set_cancel_check(None)
+            return self._recommendations_locked(inp)
+
+    def _recommendations_locked(self, inp: dict[str, Any]) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        set_language(inp["language"])
+        if self._core is None or self._core[0] != inp["core_key"]:
+            self._core = (inp["core_key"], self._compute_core(inp))
+        core = self._core[1]
+        sim_eval.raise_if_cancelled()
+        encounter_recommendations = recommend_encounters(
+            inp["hero"],
+            inp["owned"],
+            inp["offered_encounters"],
+            inp["builds"],
+            self.gamedata,
+            max_slots=inp["max_slots"],
+            active_skills=inp["skills"],
+            day=inp["day"],
+            player=inp["player"],
+        )
+        sim_eval.raise_if_cancelled()
+        purchase_plan = build_purchase_plan(
+            inp["hero"],
+            inp["owned"],
+            inp["offered_items"],
+            inp["builds"],
+            self.gamedata,
+            max_slots=inp["max_slots"],
+            skills=inp["skills"],
+            slot_effects=inp["slot_effects"],
+            baseline=core.get("_baseline"),
+            recommendations=core.get("recommendations") or [],
+            day=inp["day"],
+            gold=inp["gold"],
+            health=inp["health"],
+        )
+        recs = {
+            **{k: v for k, v in core.items() if not k.startswith("_")},
+            "encounter_recommendations": encounter_recommendations,
+            "upgrade_advice": build_upgrade_advice(
                 inp["hero"],
                 inp["owned"],
-                inp["offered_encounters"],
                 inp["builds"],
                 self.gamedata,
-                max_slots=inp["max_slots"],
-                active_skills=inp["skills"],
-                day=inp["day"],
-                player=inp["player"],
-            )
-            purchase_plan = build_purchase_plan(
-                inp["hero"],
-                inp["owned"],
-                inp["offered_items"],
-                inp["builds"],
-                self.gamedata,
+                phase=inp["phase"],
+                current_encounter=inp["current_encounter"],
+                encounter_recommendations=encounter_recommendations,
                 max_slots=inp["max_slots"],
                 skills=inp["skills"],
                 slot_effects=inp["slot_effects"],
-                baseline=core.get("_baseline"),
-                recommendations=core.get("recommendations") or [],
-                day=inp["day"],
-                gold=inp["gold"],
-                health=inp["health"],
-            )
-            recs = {
-                **{k: v for k, v in core.items() if not k.startswith("_")},
-                "encounter_recommendations": encounter_recommendations,
-                "upgrade_advice": build_upgrade_advice(
-                    inp["hero"],
-                    inp["owned"],
-                    inp["builds"],
-                    self.gamedata,
-                    phase=inp["phase"],
-                    current_encounter=inp["current_encounter"],
-                    encounter_recommendations=encounter_recommendations,
-                    max_slots=inp["max_slots"],
-                    skills=inp["skills"],
-                    slot_effects=inp["slot_effects"],
-                ),
-                "purchase_plan": purchase_plan,
+            ),
+            "purchase_plan": purchase_plan,
+        }
+        sim_eval.raise_if_cancelled()
+        try:
+            plan_state = {
+                "hero": inp["hero"],
+                "day": inp["day"],
+                "level": inp["level"],
+                "gold": inp["gold"],
+                "health": inp["health"],
+                "health_max": inp["health"],
+                "max_board_slots": inp["max_slots"],
+                "phase": inp["phase"],
+                "board": [o for o in inp["owned"] if o.section == "Player"],
+                "stash": [o for o in inp["owned"] if o.section != "Player"],
+                "skills": inp["skills"],
+                "slot_effects": inp["slot_effects"],
+                "offered_items": inp["offered_items"],
+                "offered_skills": inp["offered_skills"],
+                "offered_encounters": inp["offered_encounters"],
+                "current_encounter": inp["current_encounter"],
+                "choice_context": inp["choice_context"],
+                "reroll_cost": inp["reroll_cost"],
+                "rerolls_remaining": inp["rerolls_remaining"],
+                "stash_open": inp["stash_open"],
             }
-            try:
-                plan_state = {
-                    "hero": inp["hero"],
-                    "day": inp["day"],
-                    "level": inp["level"],
-                    "gold": inp["gold"],
-                    "health": inp["health"],
-                    "health_max": inp["health"],
-                    "max_board_slots": inp["max_slots"],
-                    "phase": inp["phase"],
-                    "board": [o for o in inp["owned"] if o.section == "Player"],
-                    "stash": [o for o in inp["owned"] if o.section != "Player"],
-                    "skills": inp["skills"],
-                    "slot_effects": inp["slot_effects"],
-                    "offered_items": inp["offered_items"],
-                    "offered_skills": inp["offered_skills"],
-                    "offered_encounters": inp["offered_encounters"],
-                    "current_encounter": inp["current_encounter"],
-                    "choice_context": inp["choice_context"],
-                    "reroll_cost": inp["reroll_cost"],
-                    "rerolls_remaining": inp["rerolls_remaining"],
-                    "stash_open": inp["stash_open"],
-                }
-                recs["plan"] = build_plan(
-                    plan_state, self.gamedata, recs, lang=inp["language"]
-                )
-            except Exception:  # noqa: BLE001 - het plan mag de payload nooit breken
-                logger.exception("Kon stappenplan niet opbouwen")
-                recs["plan"] = []
-            self._recs = (inp["key"], recs)
-            self.last_recompute_ms = (time.perf_counter() - t0) * 1000.0
-            return recs
+            recs["plan"] = build_plan(
+                plan_state, self.gamedata, recs, lang=inp["language"]
+            )
+        except Exception:  # noqa: BLE001 - het plan mag de payload nooit breken
+            logger.exception("Kon stappenplan niet opbouwen")
+            recs["plan"] = []
+        self._recs = (inp["key"], recs)
+        self.last_recompute_ms = (time.perf_counter() - t0) * 1000.0
+        return recs
 
     def _empty_recommendations(self) -> dict[str, Any]:
         """Plaatshouder zolang er nog niets berekend is (zelfde vorm)."""
@@ -627,6 +648,7 @@ class AppContext:
         async with self._send_lock:
             t0 = time.perf_counter()
             inp = self._recommendation_inputs()
+            self._wanted_key = inp["key"]
             cached = self._recs
             recs = cached[1] if cached else self._empty_recommendations()
             payload = await asyncio.to_thread(self._build_payload, recs)
@@ -652,8 +674,12 @@ class AppContext:
             self._refresh_task = asyncio.create_task(self._refresh_recommendations())
 
     async def _refresh_recommendations(self) -> None:
+        inp = self._recommendation_inputs()
+        self._wanted_key = inp["key"]
         try:
-            await asyncio.to_thread(self._recommendations, self._recommendation_inputs())
+            await asyncio.to_thread(self._recommendations, inp, True)
+        except sim_eval.Cancelled:
+            pass  # state is intussen veranderd: direct opnieuw met de actuele state
         except Exception:  # noqa: BLE001 - niet opnieuw pushen, anders blijft dit herhalen
             logger.exception("Kon aanbevelingen niet berekenen")
             return

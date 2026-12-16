@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import statistics
+import threading
 import time
 import weakref
 from collections import OrderedDict
@@ -26,6 +27,27 @@ DEFAULT_RUNS = 100  # maximaal aantal runs per tegenstander (simulate stopt eerd
 DEFAULT_MAX_OPPONENTS = 6
 BASE_SEED = 1
 _CACHE_MAX = 256
+
+_cancel_local = threading.local()
+
+
+class Cancelled(BaseException):
+    """Verouderde berekening afgebroken (HOME-237).
+
+    Bewust geen ``Exception``: de brede ``except Exception`` rond sims mag dit niet opslokken.
+    """
+
+
+def set_cancel_check(check: Any | None) -> None:
+    """Registreer (per thread) een callable die True geeft als het lopende werk verouderd is."""
+    _cancel_local.check = check
+
+
+def raise_if_cancelled() -> None:
+    check = getattr(_cancel_local, "check", None)
+    if check is not None and check():
+        raise Cancelled()
+
 
 _CACHE: "OrderedDict[tuple, BoardEval]" = OrderedDict()
 _OPPONENT_CACHE: "weakref.WeakKeyDictionary[Any, dict[str, CombatantSpec]]" = weakref.WeakKeyDictionary()
@@ -178,6 +200,7 @@ def evaluate_board(
     total_runs = 0
     if player.items:
         for i, opp in enumerate(opps):
+            raise_if_cancelled()
             remaining = budget_ms - (time.perf_counter() - t0) * 1000.0
             if remaining <= 0 and results:
                 truncated = True

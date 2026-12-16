@@ -201,3 +201,29 @@ class TestPayloadCache(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRecomputeCancel(unittest.TestCase):
+    """Verouderde berekening afbreken en timing (HOME-237)."""
+
+    def test_stale_recompute_is_cancelled(self) -> None:
+        from backend import sim_eval
+
+        ctx = _make_ctx()
+        inp = ctx._recommendation_inputs()
+        ctx._wanted_key = "ander"  # state is intussen veranderd
+        with self.assertRaises(sim_eval.Cancelled):
+            ctx._recommendations(inp, True)
+        self.assertIsNone(ctx._recs)  # niets verouderds gecachet
+        ctx._wanted_key = inp["key"]
+        recs = ctx._recommendations(inp, True)
+        self.assertEqual(ctx._recs[0], inp["key"])
+        self.assertTrue(recs["recommendations"])
+
+    def test_recompute_timing_generous_bound(self) -> None:
+        import time
+
+        ctx = _make_ctx()
+        t0 = time.perf_counter()
+        ctx.compute_payload()
+        self.assertLess(time.perf_counter() - t0, 8.0)
