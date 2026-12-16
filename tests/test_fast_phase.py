@@ -17,7 +17,7 @@ from unittest import mock
 os.environ["BAZAAR_NO_MONO"] = "1"
 
 import isolate_settings  # noqa: F401
-from backend import combat_sim, optimizer as opt_mod, sim_eval
+from backend import optimizer as opt_mod, sim_eval
 
 try:
     from _late_run import make_late_ctx
@@ -86,6 +86,23 @@ class TestFastPhase(unittest.TestCase):
             )
 
         self.assertEqual(best(opt_mod.SIM_ORDER_CANDIDATES), best(8))
+
+    def test_parts_timing_in_diag_counters(self) -> None:
+        inp = self.ctx._recommendation_inputs()
+        self.ctx._wanted_key = inp["key"]
+        self.ctx._fast_recommendations(inp)
+        diag = self.ctx.diag_counters()
+        fast = diag["recompute_parts_ms"]["fast"]
+        for name in ("optimize_placement", "offers", "skills", "encounters", "upgrade_advice"):
+            self.assertIn(name, fast)
+        self.assertEqual(diag["recompute_counts"]["board"], 8)
+        self.assertEqual(diag["recompute_counts"]["stash"], 2)
+        json.dumps(diag)  # moet in health.log passen
+
+    def test_sim_topn_env_invalid(self) -> None:
+        for raw, want in (("abc", 3), ("0", 1), ("-2", 1), ("5", 5)):
+            with mock.patch.dict(os.environ, {"BAZAAR_SIM_TOPN": raw}):
+                self.assertEqual(opt_mod._env_topn(), want)
 
 
 if __name__ == "__main__":

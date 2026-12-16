@@ -52,7 +52,15 @@ HYSTERESIS_REL_DELTA: float = 0.03
 # Simulatie (HOME-208): de bordvolgorde, offers en het aankoopplan worden op
 # gesimuleerde winstkans gerangschikt. De heuristiek blijft de kandidaatgenerator,
 # tiebreaker en terugval wanneer de dekking te laag is of het budget op is.
-SIM_ORDER_CANDIDATES = int(os.environ.get("BAZAAR_SIM_TOPN", "3"))  # top-N heuristische bordvolgordes die opnieuw gerangschikt worden (HOME-241: configureerbaar)
+def _env_topn(default: int = 3) -> int:
+    """``BAZAAR_SIM_TOPN``: ongeldig of ``<= 0`` valt terug op de standaard (HOME-242)."""
+    try:
+        return max(1, int(os.environ.get("BAZAAR_SIM_TOPN", str(default))))
+    except ValueError:
+        return default
+
+
+SIM_ORDER_CANDIDATES = _env_topn()  # top-N heuristische bordvolgordes die opnieuw gerangschikt worden (HOME-241: configureerbaar)
 SIM_ORDER_MARGIN = 0.02  # minimale winstkanswinst om van de heuristiek-beste volgorde af te wijken
 SIM_MIN_COVERAGE = 0.5  # minimaal aandeel gesimuleerde effecten voor een sim-score
 SIM_BOARD_BUDGET_MS = 180.0  # totaal per optimize_placement (kandidaten + huidig bord)
@@ -615,6 +623,8 @@ class _BoardScoring:
         "_skill_values",
         "_fully_primed",
         "memo",
+        "order_cache",
+        "_meta_sig",
     )
 
     def __init__(
@@ -630,9 +640,17 @@ class _BoardScoring:
         self._skill_values: dict[tuple[int, int, str, str], float] = {}
         self._fully_primed = False
         self.memo: dict[tuple[Any, ...], tuple[float, float, float, float]] = {}
+        # Door de aanroeper gedeelde cache van ``find_top_orders``-resultaten (HOME-242).
+        self.order_cache: dict[tuple[Any, ...], Any] | None = None
+        self._meta_sig: tuple[Any, ...] | None = None
         if pairs:
             self.prime(pairs, skills)
             self._fully_primed = True
+
+    def meta_signature(self) -> tuple[Any, ...]:
+        if self._meta_sig is None:
+            self._meta_sig = tuple(sorted((self.meta_counts or {}).items()))
+        return self._meta_sig
 
     def prime(
         self,
@@ -905,6 +923,23 @@ def _board_synergy_power(
     Apart gehouden zodat de subset-selectie alleen dit deel hoeft te berekenen;
     de optelsom en dus de score blijven identiek aan ``score_board_order``.
     """
+    # Onafhankelijk van de volgorde: de local search scoort dezelfde set telkens opnieuw.
+    # Met ``order_cache`` (HOME-242) deelt recommend_offers dit over previews heen; de sleutel
+    # gebruikt instance-gegevens i.p.v. ``id()``, want de preview-objecten leven maar kort.
+    if ctx.order_cache is not None:
+        store: dict[tuple[Any, ...], Any] = ctx.order_cache
+        sp_key: tuple[Any, ...] = (
+            "sp",
+            ctx.meta_signature(),
+            tuple(sk.id for sk in skills or []),
+            frozenset((o.instance_id, o.template_id, o.tier, o.enchantment) for o, _ in order),
+        )
+    else:
+        store = ctx.memo
+        sp_key = ("sp", frozenset(owned_ids))
+    sp_hit = store.get(sp_key)
+    if sp_hit is not None:
+        return sp_hit  # type: ignore[no-any-return]
     syn_score = 0.0
     if skills:
         matches = ctx._matches
@@ -949,6 +984,8 @@ def _board_synergy_power(
         if prod in all_produces and ref in all_references:
             syn_score += 5.5
 
+    if len(store) < _SCORE_MEMO_LIMIT:
+        store[sp_key] = (syn_score, power_score)
     return syn_score, power_score
 
 
@@ -1391,6 +1428,21 @@ def find_top_orders(
     if k <= 1:
         return [(list(items), _eval(items))]
 
+    # Hergebruik tussen optimize_placement-aanroepen (HOME-242): dezelfde itemreeks met
+    # dezelfde meta-gewichten, skills en slot-effecten geeft dezelfde uitkomst.
+    cache_key: tuple[Any, ...] | None = None
+    if ctx.order_cache is not None:
+        cache_key = (
+            tuple((o.instance_id, o.template_id, o.tier, o.enchantment, o.slots) for o, _ in items),
+            fast, max_slots, top_n, ctx.meta_signature(),
+            tuple(sk.id for sk in skills or []),
+            tuple(sorted((slot_effects or {}).items())),
+        )
+        hit = ctx.order_cache.get(cache_key)
+        if hit is not None:
+            by_id = {o.instance_id: (o, c) for o, c in items}
+            return [([by_id[iid] for iid in ids], sc) for ids, sc in hit]
+
     top: list[tuple[float, int, list[tuple[OwnedItem, CardItem]], tuple[float, float, float, float]]] = []
     seen: set[tuple[str, ...]] = set()
     seq = 0
@@ -1412,10 +1464,16 @@ def find_top_orders(
             top[-1] = entry
             top.sort(key=lambda e: (e[0], e[1]), reverse=True)
 
+    def _finish() -> list[tuple[list[tuple[OwnedItem, CardItem]], tuple[float, float, float, float]]]:
+        res = [(entry[2], entry[3]) for entry in top]
+        if cache_key is not None and ctx.order_cache is not None:
+            ctx.order_cache[cache_key] = [([o.instance_id for o, _ in order], sc) for order, sc in res]
+        return res
+
     if k <= 6 or (k <= 7 and not fast and not has_slot_eff):
         for perm in itertools.permutations(items):
             _offer(list(perm))
-        return [(entry[2], entry[3]) for entry in top]
+        return _finish()
 
     rng = random.Random(42)
 
@@ -1435,7 +1493,12 @@ def find_top_orders(
         rng.shuffle(shuffled)
         candidates.append(shuffled)
 
+    started: set[tuple[str, ...]] = set()
     for cand in candidates:
+        start_key = tuple(o.instance_id for o, _ in cand)
+        if start_key in started:
+            continue  # zelfde startpunt geeft deterministisch hetzelfde eindpunt (HOME-242)
+        started.add(start_key)
         cur = list(cand)
         cur_sc = _eval(cur)
         improved = True
@@ -1464,7 +1527,7 @@ def find_top_orders(
                 cur.insert(best_pos, el)
         _offer(cur)
 
-    return [(entry[2], entry[3]) for entry in top]
+    return _finish()
 
 
 def find_best_order(
@@ -1831,7 +1894,9 @@ def optimize_placement(
     use_sim: bool = True,
     sim_meta: dict[str, Any] | None = None,
     level: int | None = None,
+    order_cache: dict[tuple[Any, ...], Any] | None = None,
 ) -> dict[str, Any]:
+    """``order_cache``: optioneel gedeeld tussen aanroepen met dezelfde hero/skills/slot-effecten."""
     if sim_meta is not None:
         sim_meta.clear()
     phase = run_phase(day, level)
@@ -1868,6 +1933,7 @@ def optimize_placement(
 
     meta_counts = _weighted_meta_counts(builds, owned_items, gamedata, day, level)
     ctx = _BoardScoring(meta_counts, pairs, skills)
+    ctx.order_cache = order_cache
     current_board_pairs = sorted(
         [(o, c) for o, c in pairs if o.section == "Player"],
         key=lambda p: p[0].socket,
@@ -2376,7 +2442,7 @@ def recommend_offers(
     base_wc = baseline.get("win_chance")
     base_ci_low = baseline.get("_win_ci_low")
     base_ci_high = baseline.get("_win_ci_high")
-    if use_sim and base_wc is None:
+    if use_sim and base_wc is None and not sim_eval.skip_sim():  # snelle fase: geen tweede baseline (HOME-242)
         fresh_base = baseline_placement(
             hero,
             owned_items,
@@ -2406,6 +2472,7 @@ def recommend_offers(
     ]
 
     results: list[dict[str, Any]] = []
+    order_cache: dict[tuple[Any, ...], Any] = {}  # gedeelde bordzoektocht tussen offers (HOME-242)
     for idx, offer in enumerate(offered_items):
         tid = offer.get("template_id", "")
         sim_ench = normalize_enchantment(offer.get("enchantment"))
@@ -2452,6 +2519,7 @@ def recommend_offers(
             use_sim=use_sim,
             sim_meta=sim_meta,
             level=level,
+            order_cache=order_cache,
         )
         delta = with_offer["score"] - base_score
 

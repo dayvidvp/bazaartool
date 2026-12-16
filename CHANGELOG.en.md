@@ -6,6 +6,12 @@ versions follow [Semantic Versioning](https://semver.org/). The version itself
 lives in `backend/version.py`; the build number is the short git commit hash.
 The Dutch version is `CHANGELOG.md`.
 
+## [Unreleased]
+
+### Changed
+- Faster recomputation: no second reference board in the fast phase, no duplicate local-search starts, and board synergy results are reused across offers; an invalid or `<= 0` `BAZAAR_SIM_TOPN` falls back to the default (HOME-242).
+- `logs/health.log` now records per-part timings of each recompute (`recompute_parts_ms`, fast and full phase separately) and the board/stash/offer counts (`recompute_counts`) (HOME-242).
+
 ## [0.11.0] - 2026-12-16
 
 ### Added
