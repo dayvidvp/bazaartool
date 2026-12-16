@@ -8,7 +8,7 @@ import logging
 import os
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from typing import Any, Callable
 
@@ -193,6 +193,10 @@ class AppContext:
         self._send_lock = asyncio.Lock()
         self._refresh_task: asyncio.Task[Any] | None = None
         self.last_fast_ms = 0.0
+        # Timing per onderdeel van de laatste herberekening (HOME-242): alleen tijden en tellingen.
+        self._parts: dict[str, float] = {}
+        self.last_parts_ms: dict[str, dict[str, float]] = {"fast": {}, "full": {}}
+        self.last_recompute_counts: dict[str, int] = {}
         self._wanted_key: str | None = None  # cachesleutel van de actuele state (HOME-237)
         self.last_recompute_ms: float = 0.0
 
@@ -272,6 +276,14 @@ class AppContext:
         )
         return inp
 
+    @contextmanager
+    def _part(self, name: str):
+        t0 = time.perf_counter()
+        try:
+            yield
+        finally:
+            self._parts[name] = self._parts.get(name, 0.0) + (time.perf_counter() - t0) * 1000.0
+
     def _compute_core(self, inp: dict[str, Any]) -> dict[str, Any]:
         """Het dure deel (``optimize_placement``): alleen bij gewijzigde items/skills/offers."""
         hero, owned, builds = inp["hero"], inp["owned"], inp["builds"]
@@ -283,18 +295,19 @@ class AppContext:
         prev_proposal = (
             last_opt[1] if (last_opt is not None and last_opt[0] == opt_key) else None
         )
-        optimization = optimize_placement(
-            owned,
-            self.gamedata,
-            builds=builds,
-            max_slots=max_slots,
-            skills=skills,
-            slot_effects=slot_effects,
-            previous_proposal=prev_proposal,
-            day=inp["day"],
-            health=inp["health"],
-            hero=hero,
-        )
+        with self._part("optimize_placement"):
+            optimization = optimize_placement(
+                owned,
+                self.gamedata,
+                builds=builds,
+                max_slots=max_slots,
+                skills=skills,
+                slot_effects=slot_effects,
+                previous_proposal=prev_proposal,
+                day=inp["day"],
+                health=inp["health"],
+                hero=hero,
+            )
         self._last_optimization = (
             opt_key,
             [
@@ -303,27 +316,28 @@ class AppContext:
                 if it.get("instance_id")
             ],
         )
-        baseline = (
-            baseline_placement(
-                hero,
-                owned,
-                builds,
-                self.gamedata,
-                max_slots,
-                skills,
-                slot_effects,
-                day=inp["day"],
-                health=inp["health"],
+        with self._part("baseline"):
+            baseline = (
+                baseline_placement(
+                    hero,
+                    owned,
+                    builds,
+                    self.gamedata,
+                    max_slots,
+                    skills,
+                    slot_effects,
+                    day=inp["day"],
+                    health=inp["health"],
+                )
+                if inp["offered_items"] or inp["offered_skills"]
+                else None
             )
-            if inp["offered_items"] or inp["offered_skills"]
-            else None
-        )
-        return {
-            "optimization": optimization,
-            "matched_builds": match_meta_builds(
+        with self._part("matched_builds"):
+            matched_builds = match_meta_builds(
                 hero, owned, builds, limit=8, gamedata=self.gamedata
-            ),
-            "recommendations": recommend_offers(
+            )
+        with self._part("offers"):
+            offer_recs = recommend_offers(
                 hero,
                 owned,
                 inp["offered_items"],
@@ -335,8 +349,9 @@ class AppContext:
                 baseline=baseline,
                 day=inp["day"],
                 health=inp["health"],
-            ),
-            "skill_recommendations": recommend_skills(
+            )
+        with self._part("skills"):
+            skill_recs = recommend_skills(
                 hero,
                 owned,
                 inp["offered_skills"],
@@ -348,7 +363,12 @@ class AppContext:
                 baseline=baseline,
                 day=inp["day"],
                 health=inp["health"],
-            ),
+            )
+        return {
+            "optimization": optimization,
+            "matched_builds": matched_builds,
+            "recommendations": offer_recs,
+            "skill_recommendations": skill_recs,
             "_baseline": baseline,
         }
 
@@ -392,6 +412,7 @@ class AppContext:
 
     def _recommendations_locked(self, inp: dict[str, Any], fast: bool = False) -> dict[str, Any]:
         t0 = time.perf_counter()
+        self._parts = {}
         set_language(inp["language"])
         if self._core is not None and self._core[0] == inp["core_key"]:
             core = self._core[1]
@@ -401,39 +422,42 @@ class AppContext:
             self._core = (inp["core_key"], self._compute_core(inp))
             core = self._core[1]
         sim_eval.raise_if_cancelled()
-        encounter_recommendations = recommend_encounters(
-            inp["hero"],
-            inp["owned"],
-            inp["offered_encounters"],
-            inp["builds"],
-            self.gamedata,
-            max_slots=inp["max_slots"],
-            active_skills=inp["skills"],
-            day=inp["day"],
-            player=inp["player"],
-        )
+        with self._part("encounters"):
+            encounter_recommendations = recommend_encounters(
+                inp["hero"],
+                inp["owned"],
+                inp["offered_encounters"],
+                inp["builds"],
+                self.gamedata,
+                max_slots=inp["max_slots"],
+                active_skills=inp["skills"],
+                day=inp["day"],
+                player=inp["player"],
+            )
         sim_eval.raise_if_cancelled()
         empty = self._empty_recommendations() if fast else None
         # Snelle fase: aankoopplan en stappenplan (duur) volgen pas in de volledige pass.
-        purchase_plan = empty["purchase_plan"] if fast else build_purchase_plan(
-            inp["hero"],
-            inp["owned"],
-            inp["offered_items"],
-            inp["builds"],
-            self.gamedata,
-            max_slots=inp["max_slots"],
-            skills=inp["skills"],
-            slot_effects=inp["slot_effects"],
-            baseline=core.get("_baseline"),
-            recommendations=core.get("recommendations") or [],
-            day=inp["day"],
-            gold=inp["gold"],
-            health=inp["health"],
-        )
-        recs = {
-            **{k: v for k, v in core.items() if not k.startswith("_")},
-            "encounter_recommendations": encounter_recommendations,
-            "upgrade_advice": build_upgrade_advice(
+        if fast:
+            purchase_plan = empty["purchase_plan"]
+        else:
+            with self._part("purchase_plan"):
+                purchase_plan = build_purchase_plan(
+                    inp["hero"],
+                    inp["owned"],
+                    inp["offered_items"],
+                    inp["builds"],
+                    self.gamedata,
+                    max_slots=inp["max_slots"],
+                    skills=inp["skills"],
+                    slot_effects=inp["slot_effects"],
+                    baseline=core.get("_baseline"),
+                    recommendations=core.get("recommendations") or [],
+                    day=inp["day"],
+                    gold=inp["gold"],
+                    health=inp["health"],
+                )
+        with self._part("upgrade_advice"):
+            upgrade_advice = build_upgrade_advice(
                 inp["hero"],
                 inp["owned"],
                 inp["builds"],
@@ -444,7 +468,11 @@ class AppContext:
                 max_slots=inp["max_slots"],
                 skills=inp["skills"],
                 slot_effects=inp["slot_effects"],
-            ),
+            )
+        recs = {
+            **{k: v for k, v in core.items() if not k.startswith("_")},
+            "encounter_recommendations": encounter_recommendations,
+            "upgrade_advice": upgrade_advice,
             "purchase_plan": purchase_plan,
         }
         sim_eval.raise_if_cancelled()
@@ -452,6 +480,7 @@ class AppContext:
             recs["plan"] = []
             self._fast_recs = (inp["key"], recs)
             self.last_fast_ms = (time.perf_counter() - t0) * 1000.0
+            self._record_parts("fast", inp)
             return recs
         try:
             plan_state = {
@@ -476,16 +505,30 @@ class AppContext:
                 "rerolls_remaining": inp["rerolls_remaining"],
                 "stash_open": inp["stash_open"],
             }
-            recs["plan"] = build_plan(
-                plan_state, self.gamedata, recs, lang=inp["language"]
-            )
+            with self._part("plan"):
+                recs["plan"] = build_plan(
+                    plan_state, self.gamedata, recs, lang=inp["language"]
+                )
         except Exception:  # noqa: BLE001 - het plan mag de payload nooit breken
             logger.exception("Kon stappenplan niet opbouwen")
             recs["plan"] = []
         self._recs = (inp["key"], recs)
         self._fast_recs = None
         self.last_recompute_ms = (time.perf_counter() - t0) * 1000.0
+        self._record_parts("full", inp)
         return recs
+
+    def _record_parts(self, phase: str, inp: dict[str, Any]) -> None:
+        """Bewaar tijden per onderdeel (ms) en aantallen voor ``diag_counters`` (HOME-242)."""
+        self.last_parts_ms[phase] = {k: round(v, 1) for k, v in self._parts.items()}
+        owned = inp["owned"]
+        self.last_recompute_counts = {
+            "board": sum(1 for o in owned if o.section == "Player"),
+            "stash": sum(1 for o in owned if o.section != "Player"),
+            "offers": len(inp["offered_items"]),
+            "offered_skills": len(inp["offered_skills"]),
+            "day": int(inp["day"] or 0),
+        }
 
     def _empty_recommendations(self) -> dict[str, Any]:
         """Plaatshouder zolang er nog niets berekend is (zelfde vorm)."""
@@ -589,6 +632,8 @@ class AppContext:
             "payload_bytes": self.last_payload_bytes,
             "recompute_ms": round(self.last_recompute_ms, 1),
             "fast_ms": round(self.last_fast_ms, 1),
+            "recompute_parts_ms": self.last_parts_ms,
+            "recompute_counts": self.last_recompute_counts,
             "mono_state": mm.state if mm else "disabled",
             "mono_hooked": mm.hooked_count if mm else 0,
             "mono_live": bool(mm and mm.is_live()),

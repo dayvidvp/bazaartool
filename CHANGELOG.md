@@ -6,6 +6,12 @@ versies volgen [Semantic Versioning](https://semver.org/lang/nl/). De versie zel
 staat in `backend/version.py`; het buildnummer is de korte git-commit-hash.
 De Engelse versie staat in `CHANGELOG.en.md`.
 
+## [Unreleased]
+
+### Gewijzigd
+- Herberekening sneller: geen tweede referentiebord meer in de snelle fase, geen dubbele local-search-starts en hergebruik van de bord-synergieberekening tussen offers; `BAZAAR_SIM_TOPN` met ongeldige waarde of `<= 0` valt terug op de standaard (HOME-242).
+- `logs/health.log` bevat nu per herberekening de tijd per onderdeel (`recompute_parts_ms`, snelle en volledige fase apart) en de aantallen board/stash/offers (`recompute_counts`) (HOME-242).
+
 ## [0.11.0] - 2026-12-16
 
 ### Toegevoegd
