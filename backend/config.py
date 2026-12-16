@@ -109,6 +109,7 @@ def load_settings() -> dict[str, Any]:
         "overlay_collapsed": False,
         "overlay_autosize": True,
         "markers_enabled": True,
+        "hide_combat_result": True,
     }
     if not SETTINGS_FILE.exists():
         return defaults
