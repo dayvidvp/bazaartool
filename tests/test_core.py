@@ -1222,6 +1222,27 @@ class TestBazaarHelper(unittest.TestCase):
             self.assertEqual(gd_min.monsters_by_encounter_id, {})
 
 
+    def test_24_expedition_tickets_are_not_combat_items(self) -> None:
+        """HOME-252: tickets doen niets in een gevecht; Ticket Terra blijft een gevechtsitem."""
+        from backend.optimizer import compute_item_combat_power
+
+        for name in ("Temple Expedition Ticket", "Crash Site Ticket", "Tiny World Ticket"):
+            card = self.gamedata.get_item_by_title(name)
+            self.assertIsNotNone(card, name)
+            self.assertFalse(card.is_combat_item, name)
+        terra = self.gamedata.get_item_by_title("Ticket Terra")
+        self.assertTrue(terra.is_combat_item)
+
+        ticket = self.gamedata.get_item_by_title("Temple Expedition Ticket")
+        weapon = next(
+            c for c in self.gamedata.playable_items
+            if c.is_combat_item and c.cooldown_ms > 0 and "Weapon" in c.tags
+        )
+        meta = {ticket.id: 20}
+        t_pow = compute_item_combat_power(OwnedItem('t1', ticket.id, ticket.title, ticket.size, ticket.slots, ticket.starting_tier, 0, 'Player'), ticket, meta)
+        w_pow = compute_item_combat_power(OwnedItem('w1', weapon.id, weapon.title, weapon.size, weapon.slots, weapon.starting_tier, 0, 'Player'), weapon, None)
+        self.assertLess(t_pow, w_pow)
+
     def test_23_recommend_encounters_win_rate_for_monster_fight(self) -> None:
         from backend import optimizer
         from backend.combat_sim import from_monster
