@@ -8,6 +8,12 @@ De Engelse versie staat in `CHANGELOG.en.md`.
 
 ## [Unreleased]
 
+### Toegevoegd
+- In-game markeringen tonen nu een kader op de huidige plek van elk te verplaatsen item met label «NAAR PLEK n» en een stapnummer, en pijlen van de huidige plek of uit de stash naar de doelplek met hetzelfde stapnummer; de strook onder het bord toont dezelfde nummers (HOME-232).
+
+### Gewijzigd
+- De markeringlaag over het spel wordt getekend met anti-aliasing, afgeronde kaders, doorschijnende vlakken en schaduw in de stijl van de app (HOME-232).
+
 ### Opgelost
 - Bord-sockets (absoluut) en optimizer-slots (relatief) worden correct omgezet via `board_offset`, zodat aanbevelingen naar het juiste slot op het bord wijzen (HOME-226).
 
